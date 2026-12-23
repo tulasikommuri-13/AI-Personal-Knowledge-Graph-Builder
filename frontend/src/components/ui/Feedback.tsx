@@ -32,13 +32,14 @@ export function StatusBadge({
   className = '',
 }: {
   label: string;
-  tone?: 'ready' | 'active' | 'action' | 'soft';
+  tone?: 'ready' | 'active' | 'action' | 'soft' | 'warning';
   className?: string;
 }) {
   const tones = {
-    ready: 'bg-blue-100 text-blue-900 border-blue-300',
+    ready: 'bg-green-100 text-green-900 border-green-200',
     active: 'bg-blue-50 text-blue-800 border-blue-200',
-    action: 'bg-blue-600 text-white border-blue-600',
+    action: 'bg-red-100 text-red-900 border-red-200',
+    warning: 'bg-amber-100 text-amber-900 border-amber-200',
     soft: 'bg-blue-50 text-blue-800 border-blue-200',
   };
   return (
@@ -80,14 +81,25 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="flex min-w-0 flex-col gap-3 rounded-card border-2 border-blue-600 bg-blue-100 p-4 text-blue-900 sm:flex-row sm:items-center sm:justify-between"
+      className="animate-message-enter flex min-w-0 flex-col gap-3 rounded-card border border-red-200 bg-red-50 p-4 text-red-900 sm:flex-row sm:items-center sm:justify-between"
     >
       <p className="min-w-0 text-[15px] font-medium leading-snug">{message}</p>
       {onRetry ? (
-        <Button variant="primary" size="sm" onClick={onRetry}>
+        <Button variant="danger" size="sm" onClick={onRetry}>
           {actionLabel}
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+export function WarningBanner({ message }: { message: string }) {
+  return (
+    <div
+      role="status"
+      className="animate-message-enter rounded-card border border-amber-200 bg-amber-50 px-4 py-3 text-[15px] font-medium text-amber-900"
+    >
+      {message}
     </div>
   );
 }
@@ -96,7 +108,7 @@ export function SuccessBanner({ message }: { message: string }) {
   return (
     <div
       role="status"
-      className="rounded-card border border-blue-400 bg-blue-50 px-4 py-3 text-[15px] font-medium text-blue-900"
+      className="animate-message-enter rounded-card border border-green-200 bg-green-50 px-4 py-3 text-[15px] font-medium text-green-900"
     >
       {message}
     </div>

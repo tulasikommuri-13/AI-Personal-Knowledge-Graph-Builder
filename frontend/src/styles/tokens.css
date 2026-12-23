@@ -16,6 +16,31 @@
   --blue-800: hsl(218 55% 28%);
   --blue-900: hsl(218 50% 17%);
 
+  /* Semantic palette */
+  --green-50: hsl(145 60% 96%);
+  --green-100: hsl(145 55% 91%);
+  --green-200: hsl(145 48% 80%);
+  --green-600: hsl(145 62% 34%);
+  --green-700: hsl(145 64% 28%);
+  --green-800: hsl(145 60% 22%);
+  --green-900: hsl(145 55% 15%);
+
+  --red-50: hsl(0 75% 97%);
+  --red-100: hsl(0 72% 93%);
+  --red-200: hsl(0 66% 84%);
+  --red-600: hsl(0 68% 48%);
+  --red-700: hsl(0 70% 40%);
+  --red-800: hsl(0 66% 32%);
+  --red-900: hsl(0 60% 22%);
+
+  --amber-50: hsl(40 90% 96%);
+  --amber-100: hsl(40 86% 90%);
+  --amber-200: hsl(40 78% 76%);
+  --amber-600: hsl(36 82% 40%);
+  --amber-700: hsl(34 80% 32%);
+  --amber-800: hsl(32 76% 26%);
+  --amber-900: hsl(30 70% 18%);
+
   --shadow-sm: 0 1px 2px hsl(218 55% 40% / 0.08);
   --shadow: 0 1px 2px hsl(218 55% 40% / 0.08), 0 8px 24px hsl(218 55% 40% / 0.10);
   --shadow-lift: 0 4px 10px hsl(218 55% 40% / 0.10), 0 14px 32px hsl(218 55% 40% / 0.14);
@@ -141,6 +166,16 @@
   border: 1px solid var(--blue-200);
   border-radius: 14px;
   box-shadow: var(--shadow);
+  transition: box-shadow var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
+}
+
+.surface-card-hover:hover {
+  border-color: var(--blue-300);
+  box-shadow: var(--shadow-lift);
+}
+
+.surface-sidebar {
+  background-color: hsl(218 72% 94.5%);
 }
 
 .surface-soft {
