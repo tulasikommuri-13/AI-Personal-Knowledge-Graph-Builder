@@ -1,0 +1,208 @@
+"""Offline contract tests for the M2 API and document foundation."""
+from __future__ import annotations
+
+import io
+import uuid
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from docx import Document
+from pptx import Presentation
+from pypdf import PdfWriter
+
+from app.main import app
+from fastapi.routing import APIRoute
+from app.db import mongo
+from app.services import integrations
+from app.ingestion import parser
+
+
+class Collection:
+    def __init__(self): self.rows = {}
+    def _match(self, row, query):
+        for key, value in query.items():
+            if isinstance(value, dict) and '$in' in value:
+                if row.get(key) not in value['$in']: return False
+            elif row.get(key) != value: return False
+        return True
+    async def find_one(self, query, projection=None):
+        row = next((r for r in self.rows.values() if self._match(r, query)), None)
+        return deepcopy(row) if row else None
+    async def insert_one(self, row):
+        self.rows[row['_id']] = deepcopy(row)
+    async def update_one(self, query, update):
+        row = next((r for r in self.rows.values() if self._match(r, query)), None)
+        if row: row.update(update.get('$set', {}))
+    async def update_many(self, query, update):
+        for row in self.rows.values():
+            if self._match(row, query): row.update(update.get('$set', {}))
+    async def delete_one(self, query):
+        row = next((r for r in self.rows.values() if self._match(r, query)), None)
+        if row: self.rows.pop(row['_id'], None)
+    async def delete_many(self, query):
+        for key, row in list(self.rows.items()):
+            if self._match(row, query): self.rows.pop(key)
+    def find(self, query, projection=None):
+        rows = [deepcopy(r) for r in self.rows.values() if self._match(r, query)]
+        class Cursor:
+            def __aiter__(self): self.i=iter(rows); return self
+            async def __anext__(self):
+                try: return next(self.i)
+                except StopIteration: raise StopAsyncIteration
+        return Cursor()
+
+
+class MemoryDB:
+    def __init__(self):
+        self.users=Collection(); self.documents=Collection(); self.chunks=Collection()
+
+
+class MemoryFiles:
+    def __init__(self): self.data={}; self.deleted=[]
+    def upload_from_stream(self, name, data, metadata=None):
+        key=str(uuid.uuid4()); self.data[key]=bytes(data); return key
+    def open_download_stream(self, key): return io.BytesIO(self.data[key])
+    def delete(self, key): self.deleted.append(key); self.data.pop(key,None)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    db=MemoryDB(); files=MemoryFiles()
+    monkeypatch.setattr(mongo,'database',db); monkeypatch.setattr(mongo,'files',files)
+    monkeypatch.setattr(mongo,'connect',lambda:None); monkeypatch.setattr(mongo,'close',lambda:None)
+    monkeypatch.setattr(integrations,'vector_store',None); monkeypatch.setattr(integrations,'graph_store',None)
+    with TestClient(app) as c:
+        c.db=db; c.files=files
+        yield c
+
+
+def register(c, email='a@example.com'):
+    r=c.post('/auth/register',json={'email':email,'password':'password123'})
+    assert r.status_code==201, r.text
+    return r.json()['access_token']
+
+
+def test_health_and_auth_flow(client):
+    assert client.get('/health').json()=={'status':'healthy'}
+    token=register(client)
+    assert client.post('/auth/login',json={'email':'a@example.com','password':'password123'}).status_code==200
+    headers={'Authorization':f'Bearer {token}'}
+    assert client.get('/auth/me',headers=headers).json()['email']=='a@example.com'
+    assert client.get('/auth/me').status_code==401
+    assert client.get('/auth/me',headers={'Authorization':'Bearer invalid'}).status_code==401
+
+
+def test_router_paths_are_mounted_and_in_openapi():
+    # FastAPI 0.168 stores included routers as wrappers in app.routes.
+    route_paths = set()
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            route_paths.add(route.path)
+        original_router = getattr(route, 'original_router', None)
+        if original_router is not None:
+            route_paths.update(
+                child.path
+                for child in original_router.routes
+                if isinstance(child, APIRoute)
+            )
+    expected_paths = {
+        '/health',
+        '/auth/register',
+        '/auth/login',
+        '/auth/me',
+        '/upload',
+        '/documents',
+        '/documents/{document_id}',
+        '/documents/{document_id}/chunks/{chunk_id}',
+    }
+    assert expected_paths <= route_paths
+
+    openapi_paths = set(app.openapi()['paths'])
+    assert expected_paths <= openapi_paths
+
+
+def test_validation_error_envelope(client):
+    response=client.post('/auth/register',json={'email':'x@example.com','password':'short'})
+    assert response.status_code==422
+    assert response.json()['error']['code']=='VALIDATION_ERROR'
+    assert isinstance(response.json()['error']['message'],str)
+
+
+def test_upload_status_duplicate_types_and_size(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    ok=client.post('/upload',headers=headers,files={'file':('one.txt',b'plain content','text/plain')})
+    assert ok.status_code==202 and ok.json()['status']=='queued'
+    assert client.post('/upload',headers=headers,files={'file':('copy.txt',b'plain content','text/plain')}).status_code==409
+    assert client.post('/upload',headers=headers,files={'file':('thing.exe',b'no','application/octet-stream')}).status_code==415
+    huge=b'x'*(10*1024*1024+1)
+    assert client.post('/upload',headers=headers,files={'file':('huge.txt',huge,'text/plain')}).status_code==413
+
+
+def test_corrupt_file_is_recorded_failed(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    result=client.post('/upload',headers=headers,files={'file':('broken.pdf',b'not a pdf','application/pdf')})
+    assert result.status_code==202
+    row=client.db.documents.rows[result.json()['document_id']]
+    assert row['status']=='failed' and row['error']
+
+
+def test_document_owner_isolation_on_get_delete(client):
+    first=register(client,'first@example.com'); second=register(client,'second@example.com')
+    owned=client.post('/upload',headers={'Authorization':f'Bearer {first}'},files={'file':('a.txt',b'a','text/plain')}).json()
+    headers={'Authorization':f'Bearer {second}'}
+    assert client.get('/documents/'+owned['document_id'],headers=headers).status_code==404
+    assert client.delete('/documents/'+owned['document_id'],headers=headers).status_code==404
+    assert owned['document_id'] in client.db.documents.rows
+
+
+def test_delete_calls_sync_and_async_integration_stubs(client,monkeypatch):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    uploaded=client.post('/upload',headers=headers,files={'file':('a.txt',b'a','text/plain')}).json()
+    calls=[]
+    class Vectors:
+        def delete(self,owner_id,document_id): calls.append(('vector',owner_id,document_id))
+    class Graph:
+        async def delete_document(self,owner_id,document_id): calls.append(('graph',owner_id,document_id))
+    monkeypatch.setattr(integrations,'vector_store',Vectors()); monkeypatch.setattr(integrations,'graph_store',Graph())
+    assert client.delete('/documents/'+uploaded['document_id'],headers=headers).status_code==204
+    assert [c[0] for c in calls]==['vector','graph']
+
+
+def test_lifespan_marks_interrupted_jobs_failed(monkeypatch):
+    db=MemoryDB(); db.documents.rows['d']={'_id':'d','owner_id':'u','status':'graphing'}
+    monkeypatch.setattr(mongo,'database',db); monkeypatch.setattr(mongo,'connect',lambda:None); monkeypatch.setattr(mongo,'close',lambda:None)
+    with TestClient(app): pass
+    row=db.documents.rows['d']
+    assert row['status']=='failed'
+    assert 'interrupted' in row['error'].lower()
+
+
+def _write_files(tmp_path:Path):
+    text=' '.join(f'word{i}' for i in range(430))
+    txt=tmp_path/'sample.txt'; txt.write_text(text,encoding='utf8')
+    md=tmp_path/'sample.md'; md.write_text(text,encoding='utf8')
+    doc=Document(); doc.add_paragraph(text); docx=tmp_path/'sample.docx'; doc.save(docx)
+    ppt=Presentation(); slide=ppt.slides.add_slide(ppt.slide_layouts[6]); slide.shapes.add_textbox(0,0,8000000,1000000).text_frame.text=text
+    pptx=tmp_path/'sample.pptx'; ppt.save(pptx)
+    pdf=tmp_path/'sample.pdf'; writer=PdfWriter(); writer.add_blank_page(width=200,height=200)
+    with pdf.open('wb') as stream: writer.write(stream)
+    return [(txt,'text/plain'),(md,'text/markdown'),(docx,'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),(pptx,'application/vnd.openxmlformats-officedocument.presentationml.presentation'),(pdf,'application/pdf')]
+
+
+@pytest.mark.parametrize('index',range(5),ids=['txt','md','docx','pptx','pdf'])
+def test_parser_formats_chunk_bounds_overlap_and_metadata(tmp_path,monkeypatch,index):
+    files=_write_files(tmp_path); path,mime=files[index]
+    if path.suffix=='.pdf':
+        class Page:
+            def extract_text(self): return ' '.join(f'word{i}' for i in range(430))
+        class Reader:
+            pages=[Page(),Page()]
+        monkeypatch.setattr('pypdf.PdfReader',lambda _:Reader())
+    chunks=parser.parse_and_chunk(str(path),mime)
+    assert len(chunks)>=2
+    assert len(chunks[0].text.split())<=200
+    assert chunks[0].text.split()[-30:]==chunks[1].text.split()[:30]
+    if path.suffix=='.pdf': assert chunks[0].page==1
+    if path.suffix=='.pptx': assert chunks[0].slide==1
