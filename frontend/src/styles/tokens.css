@@ -1,0 +1,266 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Single-hue (218) design tokens */
+  --blue-25: hsl(218 100% 99%);
+  --blue-50: hsl(218 85% 97%);
+  --blue-100: hsl(218 80% 93%);
+  --blue-200: hsl(218 75% 86%);
+  --blue-300: hsl(218 70% 76%);
+  --blue-400: hsl(218 65% 66%);
+  --blue-500: hsl(218 63% 54%);
+  --blue-600: hsl(218 62% 44%);
+  --blue-700: hsl(218 58% 36%);
+  --blue-800: hsl(218 55% 28%);
+  --blue-900: hsl(218 50% 17%);
+
+  --shadow-sm: 0 1px 2px hsl(218 55% 40% / 0.08);
+  --shadow: 0 1px 2px hsl(218 55% 40% / 0.08), 0 8px 24px hsl(218 55% 40% / 0.10);
+  --shadow-lift: 0 4px 10px hsl(218 55% 40% / 0.10), 0 14px 32px hsl(218 55% 40% / 0.14);
+
+  --motion-fast: 160ms;
+  --motion-base: 240ms;
+  --motion-slow: 320ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    color: var(--blue-900);
+    background-color: var(--blue-25);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    min-height: 100svh;
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-size: 1rem;
+    line-height: 1.55;
+    font-weight: 400;
+    color: var(--blue-900);
+    /* Eased multi-stop radial + linear wash at hue 218 (no banding, no hard edge)
+       paired with a very faint static node-and-line SVG pattern */
+    background-color: var(--blue-25);
+    background-image:
+      radial-gradient(
+        ellipse 82% 62% at 14% 6%,
+        hsl(218 85% 95% / 0.92) 0%,
+        hsl(218 85% 96% / 0.72) 18%,
+        hsl(218 88% 97% / 0.46) 36%,
+        hsl(218 92% 98% / 0.24) 55%,
+        hsl(218 96% 99% / 0.10) 74%,
+        hsl(218 100% 99% / 0.02) 88%,
+        hsl(218 100% 99% / 0) 100%
+      ),
+      radial-gradient(
+        ellipse 70% 58% at 92% 88%,
+        hsl(218 80% 93% / 0.56) 0%,
+        hsl(218 82% 94% / 0.40) 20%,
+        hsl(218 86% 96% / 0.24) 42%,
+        hsl(218 90% 97% / 0.12) 64%,
+        hsl(218 96% 98% / 0.04) 82%,
+        hsl(218 100% 99% / 0) 100%
+      ),
+      linear-gradient(
+        180deg,
+        hsl(218 90% 98%) 0%,
+        hsl(218 94% 98.5%) 20%,
+        hsl(218 100% 99%) 45%,
+        hsl(218 95% 98.6%) 70%,
+        hsl(218 88% 97.6%) 88%,
+        hsl(218 85% 97%) 100%
+      ),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='hsl(218 55% 48%)' stroke-opacity='0.045' stroke-width='1'%3E%3Cpath d='M24 32L76 58L132 28M76 58L60 124L126 118M24 32L60 124'/%3E%3C/g%3E%3Cg fill='hsl(218 55% 48%)' fill-opacity='0.06'%3E%3Ccircle cx='24' cy='32' r='2'/%3E%3Ccircle cx='76' cy='58' r='2.5'/%3E%3Ccircle cx='132' cy='28' r='2'/%3E%3Ccircle cx='60' cy='124' r='2'/%3E%3Ccircle cx='126' cy='118' r='2'/%3E%3C/g%3E%3C/svg%3E");
+    background-attachment: fixed;
+    background-size: auto, auto, auto, 160px 160px;
+  }
+
+  /* Clear visible focus ring on every interactive element */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--blue-600);
+    outline-offset: 2px;
+  }
+
+  button,
+  [role='button'] {
+    white-space: nowrap;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: slashed-zero tabular-nums;
+  }
+
+  /* Prevent flex/grid children from forcing sideways scroll */
+  #root {
+    min-height: 100svh;
+  }
+}
+
+/* Hanging punctuation for quoted source passages */
+.hanging-quote {
+  hanging-punctuation: first last;
+  text-indent: -0.45em;
+  padding-left: 0.45em;
+}
+
+@supports (hanging-punctuation: first) {
+  .hanging-quote {
+    text-indent: 0;
+    padding-left: 0;
+  }
+}
+
+/* Marker highlight extending ~0.15em past text edges without shifting layout */
+.knovi-highlight {
+  background-color: var(--blue-200);
+  color: var(--blue-900);
+  padding-inline: 0.15em;
+  margin-inline: -0.15em;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Word wrapping helper for long filenames & IDs */
+.wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Surface helpers */
+.surface-card {
+  background-color: hsl(218 100% 99.5%);
+  border: 1px solid var(--blue-200);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.surface-soft {
+  background-color: var(--blue-50);
+  border: 1px solid var(--blue-100);
+  border-radius: 14px;
+}
+
+/* Motion primitives: transform and opacity only, 150-350ms ease-out */
+@keyframes knovi-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes knovi-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes knovi-shimmer {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-page-enter {
+  animation: knovi-enter var(--motion-base) var(--ease-out) both;
+}
+
+.animate-stagger-item {
+  animation: knovi-enter var(--motion-base) var(--ease-out) both;
+  animation-delay: min(calc(var(--stagger, 0) * 35ms), 210ms);
+}
+
+.animate-node-enter {
+  animation: knovi-pop var(--motion-slow) var(--ease-out) both;
+}
+
+.animate-message-enter {
+  animation: knovi-enter var(--motion-fast) var(--ease-out) both;
+}
+
+.animate-skeleton {
+  animation: knovi-shimmer 1.3s ease-in-out infinite;
+}
+
+/* Group fade wrapper so overlapping layers never bleed through each other */
+.fade-group {
+  transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out);
+  will-change: opacity, transform;
+}
+
+/* React Flow theme alignment (strictly hue 218) */
+.react-flow__node {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--blue-900);
+}
+
+.react-flow__controls {
+  border: 1px solid var(--blue-200);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.react-flow__controls-button {
+  background-color: var(--blue-25);
+  border-bottom: 1px solid var(--blue-100);
+  color: var(--blue-800);
+  fill: var(--blue-800);
+  width: 34px;
+  height: 34px;
+}
+
+.react-flow__controls-button:hover {
+  background-color: var(--blue-50);
+}
+
+.react-flow__edge-text {
+  font-size: 14px;
+  font-weight: 500;
+  fill: var(--blue-800);
+}
+
+.react-flow__edge-textbg {
+  fill: var(--blue-25);
+  fill-opacity: 0.94;
+}
+
+.react-flow__attribution {
+  font-size: 11px;
+  background: hsl(218 85% 97% / 0.85);
+  color: var(--blue-700);
+}
+
+/* Respect reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

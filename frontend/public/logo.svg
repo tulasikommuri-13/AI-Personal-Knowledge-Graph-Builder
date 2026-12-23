@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Knovi-AI logo">
+  <rect width="64" height="64" rx="16" fill="hsl(218 85% 97%)" stroke="hsl(218 75% 86%)" stroke-width="2" />
+  <line x1="20" y1="20" x2="45" y2="23" stroke="hsl(218 65% 66%)" stroke-width="3" stroke-linecap="round" />
+  <line x1="20" y1="20" x2="22" y2="45" stroke="hsl(218 65% 66%)" stroke-width="3" stroke-linecap="round" />
+  <line x1="22" y1="45" x2="45" y2="23" stroke="hsl(218 62% 44%)" stroke-width="3" stroke-linecap="round" />
+  <line x1="22" y1="45" x2="44" y2="44" stroke="hsl(218 65% 66%)" stroke-width="3" stroke-linecap="round" />
+  <circle cx="20" cy="20" r="6.5" fill="hsl(218 62% 44%)" />
+  <circle cx="45" cy="23" r="5.5" fill="hsl(218 100% 99%)" stroke="hsl(218 62% 44%)" stroke-width="3" />
+  <circle cx="22" cy="45" r="5.5" fill="hsl(218 100% 99%)" stroke="hsl(218 55% 28%)" stroke-width="3" />
+  <circle cx="44" cy="44" r="6" fill="hsl(218 55% 28%)" />
+</svg>
