@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse, delay, http } from 'msw';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { TOKEN_STORAGE_KEY } from '../api/client';
+import { AppShell } from '../components/layout/AppShell';
 import { AuthProvider } from '../hooks/useAuth';
 import { ToastProvider } from '../hooks/useToast';
 import { LoginPage } from '../features/auth/LoginPage';
@@ -146,5 +147,54 @@ describe('Knovi-AI frontend', () => {
 
     const valid = new File(['hello notes'], 'notes.md', { type: 'text/markdown' });
     expect(validateUploadFile(valid)).toBeNull();
+  });
+
+  it('signs in locally in demo mode without calling auth API and displays Demo Mode indicator', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'true');
+    vi.stubEnv('VITE_FORCE_DEMO_IN_TEST', 'true');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    try {
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter initialEntries={['/login']}>
+          <ToastProvider>
+            <AuthProvider>
+              <Routes>
+                <Route path="/login" element={<LoginPage />} />
+                <Route element={<AppShell />}>
+                  <Route path="/documents" element={<DocumentsPage />} />
+                </Route>
+              </Routes>
+            </AuthProvider>
+          </ToastProvider>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Demo Mode')).toBeInTheDocument();
+      await user.type(screen.getByLabelText('Email address'), 'alex@demo.local');
+      await user.type(screen.getByLabelText('Password'), 'any-password');
+      await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+      await screen.findByText(/Retrieval-Augmented-Generation-Notes\.pdf/i);
+      expect(screen.getByText(/Demo Mode active/i)).toBeInTheDocument();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('renders integrated AI chat panel inside Graph Explorer and sends questions', async () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'test-token');
+    const user = userEvent.setup();
+    renderWithProviders(<GraphExplorerPage />, '/graph');
+
+    await screen.findByText('Graph AI Chat');
+    const input = screen.getByLabelText('Ask about this graph');
+    await user.type(input, 'How does RAG connect to embeddings?');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+
+    await screen.findByText(/Based on your uploaded sources/i);
   });
 });

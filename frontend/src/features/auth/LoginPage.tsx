@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AppApiError } from '../../api/client';
+import { AppApiError, isDemoMode } from '../../api/client';
 import { BrandMark } from '../../components/layout/AppShell';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -46,7 +46,14 @@ export function LoginPage() {
     <main className="mx-auto flex min-h-[100svh] w-full max-w-md flex-col justify-center px-4 py-10">
       <div className="animate-page-enter flex flex-col gap-6">
         <div className="flex flex-col items-start gap-3">
-          <BrandMark size={44} />
+          <div className="flex items-center gap-3">
+            <BrandMark size={44} />
+            {isDemoMode() ? (
+              <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-100 px-2.5 py-0.5 text-[12px] font-semibold text-blue-800">
+                Demo Mode
+              </span>
+            ) : null}
+          </div>
           <div>
             <h1 className="text-[28px] font-semibold tracking-tight text-blue-900">
               Sign in to Knovi-AI
@@ -95,7 +102,7 @@ export function LoginPage() {
             </Button>
           </form>
 
-          {import.meta.env.VITE_USE_MOCKS === 'true' ? (
+          {isDemoMode() ? (
             <p className="mt-4 rounded-control bg-blue-50 px-3 py-2 text-[14px] text-blue-800">
               Demo mode is active: enter any email and password to explore Knovi-AI with sample data.
             </p>

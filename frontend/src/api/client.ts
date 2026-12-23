@@ -1,7 +1,16 @@
 import type { ApiError } from './types';
+import { handleMockRequest } from '../mocks/mockRouter';
 
 export const TOKEN_STORAGE_KEY = 'knovi_ai_token';
+export const DEMO_USER_STORAGE_KEY = 'knovi_ai_demo_user';
 const SLOW_REQUEST_MS = 2800;
+
+export function isDemoMode(): boolean {
+  if (import.meta.env.MODE === 'test' && import.meta.env.VITE_FORCE_DEMO_IN_TEST !== 'true') {
+    return false;
+  }
+  return import.meta.env.VITE_USE_MOCKS === 'true';
+}
 
 export class AppApiError extends Error {
   readonly status: number;
@@ -166,12 +175,32 @@ async function performFetch(path: string, options: RequestOptions = {}): Promise
   }
 
   try {
-    const response = await fetch(buildUrl(path, query), {
-      method,
-      headers,
-      body: fetchBody,
-      signal,
-    });
+    let response: Response;
+    if (isDemoMode()) {
+      const requestUrl = buildUrl(path, query);
+      const absoluteUrl = requestUrl.startsWith('http')
+        ? requestUrl
+        : `${window.location.origin}${requestUrl}`;
+      const mockRes = await handleMockRequest(
+        new Request(absoluteUrl, {
+          method,
+          headers,
+          body: fetchBody,
+          signal,
+        })
+      );
+      if (!mockRes) {
+        throw new AppApiError(404, 'NOT_FOUND', 'Demo endpoint not found.');
+      }
+      response = mockRes;
+    } else {
+      response = await fetch(buildUrl(path, query), {
+        method,
+        headers,
+        body: fetchBody,
+        signal,
+      });
+    }
 
     hasCompletedFirstRequest = true;
 

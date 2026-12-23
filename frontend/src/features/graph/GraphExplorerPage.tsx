@@ -1,26 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  Background,
-  Controls,
-  Handle,
-  MarkerType,
-  Position,
-  ReactFlow,
-  type Edge,
-  type Node,
-  type NodeProps,
-} from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
-import { Link2, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Link2, MessageSquare, Plus } from 'lucide-react';
 import type {
   CrossDocumentConnection,
   DocumentItem,
   GraphNodeDetail,
   NodeExplainResponse,
+  TopicItem,
 } from '../../api/assumedTypes';
-import { AppApiError } from '../../api/client';
+import { AppApiError, isDemoMode } from '../../api/client';
 import { api } from '../../api/endpoints';
 import type { GraphEdge, GraphNode } from '../../api/types';
 import { Button } from '../../components/ui/Button';
@@ -30,60 +19,25 @@ import {
   CardSkeleton,
   EmptyState,
   ErrorBanner,
-  HangingQuote,
-  StatusBadge,
   SuccessBanner,
 } from '../../components/ui/Feedback';
 import { SelectField, TextAreaField, TextField } from '../../components/ui/Field';
+import { useChatConversation } from '../../hooks/useChatConversation';
 import { useToast } from '../../hooks/useToast';
-import { computeForceLayout } from './forceLayout';
-
-type KnoviNodeData = {
-  label: string;
-  nodeType: string;
-  manual: boolean;
-  highlighted: boolean;
-  selected: boolean;
-};
-
-function ConceptNode({ data }: NodeProps<Node<KnoviNodeData>>) {
-  return (
-    <div
-      className={[
-        'animate-node-enter max-w-[200px] rounded-card border px-3.5 py-2.5 text-left transition-[transform,box-shadow,border-color] duration-200 ease-out',
-        data.highlighted
-          ? 'border-2 border-blue-600 bg-blue-100 text-blue-900 shadow-lift'
-          : data.selected
-            ? 'border-2 border-blue-600 bg-blue-50 text-blue-900 shadow-lift'
-            : 'border-blue-300 bg-blue-25 text-blue-900 shadow-soft hover:border-blue-500',
-      ].join(' ')}
-    >
-      <Handle
-        type="target"
-        position={Position.Top}
-        className="!h-2 !w-2 !border-blue-600 !bg-blue-25"
-      />
-      <p className="text-[14px] font-semibold leading-snug text-blue-900">{data.label}</p>
-      <p className="mt-0.5 text-[14px] font-normal leading-tight text-blue-700">
-        {data.nodeType}
-        {data.manual ? ' · Manual' : ''}
-      </p>
-      <Handle
-        type="source"
-        position={Position.Bottom}
-        className="!h-2 !w-2 !border-blue-600 !bg-blue-25"
-      />
-    </div>
-  );
-}
-
-const nodeTypes = { concept: ConceptNode };
+import { buildVisibleMindMap, ROOT_NODE_ID } from './graphModel';
+import type { HierarchyGraphNode } from './graphModel';
+import { DocumentUploadPanel } from './components/DocumentUploadPanel';
+import { IntegratedChatPanel } from './components/IntegratedChatPanel';
+import { KnowledgeGraphCanvas } from './components/KnowledgeGraphCanvas';
+import { NodeDetailsPanel } from './components/NodeDetailsPanel';
+import type { GraphViewMode } from './components/GraphToolbar';
 
 export function GraphExplorerPage() {
   const { notify } = useToast();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const highlightParam = searchParams.get('highlight') || '';
   const initialDocFilter = searchParams.get('document_id') || '';
+  const initialTopicFilter = searchParams.get('topic_id') || '';
 
   const highlightedIds = useMemo(
     () =>
@@ -101,8 +55,14 @@ export function GraphExplorerPage() {
   const [truncated, setTruncated] = useState(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [connections, setConnections] = useState<CrossDocumentConnection[]>([]);
+  const [topics, setTopics] = useState<TopicItem[]>([]);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>(initialDocFilter ? [initialDocFilter] : []);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set([ROOT_NODE_ID]));
+  const [viewMode, setViewMode] = useState<GraphViewMode>('embedded');
+  const [generating, setGenerating] = useState(false);
 
   const [docFilter, setDocFilter] = useState(initialDocFilter);
+  const [topicFilter, setTopicFilter] = useState(initialTopicFilter);
   const [typeFilter, setTypeFilter] = useState('');
   const [centerNodeId, setCenterNodeId] = useState('');
 
@@ -119,6 +79,22 @@ export function GraphExplorerPage() {
   const [explaining, setExplaining] = useState(false);
 
   const [showConnections, setShowConnections] = useState(false);
+  const [chatPanelOpen, setChatPanelOpen] = useState(true);
+  const [useSelectedNodeContext, setUseSelectedNodeContext] = useState(true);
+  const [confirmDeleteNodeOpen, setConfirmDeleteNodeOpen] = useState(false);
+  const [deletingNode, setDeletingNode] = useState(false);
+  const [deleteEdgeTarget, setDeleteEdgeTarget] = useState<{ id: string; label: string } | null>(null);
+  const [deletingEdge, setDeletingEdge] = useState(false);
+
+  const {
+    messages: chatMessages,
+    selectedSource: chatSelectedSource,
+    sending: chatSending,
+    error: chatError,
+    setSelectedSource: setChatSelectedSource,
+    resetConversation: resetGraphChat,
+    sendQuestion: sendGraphQuestion,
+  } = useChatConversation();
 
   // Add / edit node dialog
   const [nodeDialogMode, setNodeDialogMode] = useState<'create' | 'edit' | null>(null);
@@ -142,22 +118,35 @@ export function GraphExplorerPage() {
     setLoading(true);
     setError(null);
     try {
-      const [graphRes, docsRes, connRes] = await Promise.all([
-        api.getGraph({
-          document_id: docFilter || undefined,
-          type: typeFilter || undefined,
-          center: centerNodeId || undefined,
-          depth: centerNodeId ? 1 : undefined,
-          limit: 200,
-        }),
+      const documentIds = selectedDocIds.length > 0 ? selectedDocIds : docFilter ? [docFilter] : [];
+      const graphQueries = documentIds.length > 0
+        ? documentIds.map((documentId) => api.getGraph({
+            topic_id: topicFilter || undefined,
+            document_id: documentId,
+            type: typeFilter || undefined,
+            center: centerNodeId || undefined,
+            depth: centerNodeId ? 1 : undefined,
+            limit: 200,
+          }))
+        : [api.getGraph({
+            topic_id: topicFilter || undefined,
+            type: typeFilter || undefined,
+            center: centerNodeId || undefined,
+            depth: centerNodeId ? 1 : undefined,
+            limit: 200,
+          })];
+      const [graphResults, docsRes, connRes, topicsRes] = await Promise.all([
+        Promise.all(graphQueries),
         api.listDocuments(),
         api.getConnections(),
+        api.getTopics(),
       ]);
-      setGraphNodes(graphRes.nodes);
-      setGraphEdges(graphRes.edges);
-      setTruncated(graphRes.truncated);
+      setGraphNodes(Array.from(new Map(graphResults.flatMap((result) => result.nodes).map((node) => [node.id, node])).values()));
+      setGraphEdges(Array.from(new Map(graphResults.flatMap((result) => result.edges).map((edge) => [edge.id, edge])).values()));
+      setTruncated(graphResults.some((result) => result.truncated));
       setDocuments(docsRes.documents);
       setConnections(connRes.connections);
+      setTopics(topicsRes.topics);
     } catch (err) {
       setError(
         err instanceof AppApiError
@@ -167,7 +156,7 @@ export function GraphExplorerPage() {
     } finally {
       setLoading(false);
     }
-  }, [centerNodeId, docFilter, typeFilter]);
+  }, [centerNodeId, docFilter, selectedDocIds, topicFilter, typeFilter]);
 
   useEffect(() => {
     void loadGraph();
@@ -175,6 +164,7 @@ export function GraphExplorerPage() {
 
   const loadNodeDetail = useCallback(async (id: string) => {
     setSelectedNodeId(id);
+    setUseSelectedNodeContext(true);
     setDetailLoading(true);
     setDetailError(null);
     setExplanation(null);
@@ -192,49 +182,52 @@ export function GraphExplorerPage() {
     }
   }, []);
 
-  const layoutPositions = useMemo(
-    () => computeForceLayout(graphNodes, graphEdges),
-    [graphNodes, graphEdges]
+  const hierarchy = useMemo(
+    () => buildVisibleMindMap({ documents, selectedDocIds, topics, entities: graphNodes, edges: graphEdges, expandedIds }),
+    [documents, selectedDocIds, topics, graphNodes, graphEdges, expandedIds]
   );
-
-  const flowNodes = useMemo<Node<KnoviNodeData>[]>(
-    () =>
-      graphNodes.map((n) => ({
-        id: n.id,
-        type: 'concept',
-        position: layoutPositions.get(n.id) ?? { x: 0, y: 0 },
-        data: {
-          label: n.label,
-          nodeType: n.type,
-          manual: n.manual,
-          highlighted: highlightedIds.has(n.id),
-          selected: selectedNodeId === n.id,
-        },
-      })),
-    [graphNodes, highlightedIds, layoutPositions, selectedNodeId]
-  );
-
-  const flowEdges = useMemo<Edge[]>(
-    () =>
-      graphEdges.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        label: e.type,
-        markerEnd: { type: MarkerType.ArrowClosed, color: 'hsl(218 62% 44%)' },
-        style: {
-          stroke: 'hsl(218 62% 52%)',
-          strokeWidth: 1.6,
-        },
-      })),
-    [graphEdges]
-  );
-
+  const selectedHierarchyNode = hierarchy.nodes.find((node) => node.id === selectedNodeId) ?? null;
   const availableTypes = useMemo(
     () => Array.from(new Set(graphNodes.map((n) => n.type))).sort(),
     [graphNodes]
   );
-
+  const handleHierarchyNodeClick = (node: HierarchyGraphNode) => {
+    setSelectedNodeId(node.id);
+    setUseSelectedNodeContext(true);
+    if (node.kind === 'entity') void loadNodeDetail(node.id);
+    else {
+      setNodeDetail(null);
+      setDetailError(null);
+    }
+  };
+  const toggleExpanded = (nodeId: string) => {
+    setExpandedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  };
+  const expandAll = () => setExpandedIds(new Set(hierarchy.allExpandableIds));
+  const collapseAll = () => setExpandedIds(new Set());
+  const resetLayout = () => setExpandedIds(new Set([ROOT_NODE_ID]));
+  const updateDocuments = async () => {
+    const result = await api.listDocuments();
+    setDocuments(result.documents);
+    return result.documents;
+  };
+  const generateGraphForDocuments = async (ids: string[]) => {
+    setGenerating(true);
+    setSelectedDocIds(ids);
+    setDocFilter('');
+    setCenterNodeId('');
+    try {
+      await loadGraph();
+      setExpandedIds(new Set([ROOT_NODE_ID]));
+    } finally {
+      setGenerating(false);
+    }
+  };
   const openCreateNode = () => {
     setNodeLabel('');
     setNodeType('Concept');
@@ -295,12 +288,14 @@ export function GraphExplorerPage() {
 
   const handleDeleteNode = async () => {
     if (!nodeDetail) return;
+    setDeletingNode(true);
     try {
       await api.deleteNode(nodeDetail.id);
       setStatusMessage(`Deleted concept "${nodeDetail.label}".`);
       notify(`Deleted concept "${nodeDetail.label}".`, 'success');
       setSelectedNodeId(null);
       setNodeDetail(null);
+      setConfirmDeleteNodeOpen(false);
       if (centerNodeId === nodeDetail.id) setCenterNodeId('');
       await loadGraph();
     } catch (err) {
@@ -308,6 +303,8 @@ export function GraphExplorerPage() {
         err instanceof AppApiError ? err.message : 'Action needed: could not delete concept.',
         'action'
       );
+    } finally {
+      setDeletingNode(false);
     }
   };
 
@@ -380,10 +377,12 @@ export function GraphExplorerPage() {
   };
 
   const handleDeleteEdge = async (edgeId: string) => {
+    setDeletingEdge(true);
     try {
       await api.deleteEdge(edgeId);
       setStatusMessage('Removed connection.');
       notify('Removed connection.', 'success');
+      setDeleteEdgeTarget(null);
       await loadGraph();
       if (selectedNodeId) await loadNodeDetail(selectedNodeId);
     } catch (err) {
@@ -391,7 +390,28 @@ export function GraphExplorerPage() {
         err instanceof AppApiError ? err.message : 'Action needed: could not remove connection.',
         'action'
       );
+    } finally {
+      setDeletingEdge(false);
     }
+  };
+
+  const handleGraphChatSend = async (trimmedQuestion: string): Promise<boolean> => {
+    const contextNode = useSelectedNodeContext ? nodeDetail : null;
+    const contextPrefix = contextNode
+      ? `[Context: Node "${contextNode.label}" (${contextNode.type})]`
+      : undefined;
+    const scopedDocs =
+      contextNode && contextNode.document_ids.length > 0
+        ? contextNode.document_ids
+      : selectedDocIds.length > 0
+        ? selectedDocIds
+        : docFilter ? [docFilter] : [];
+
+    return sendGraphQuestion({
+      question: trimmedQuestion,
+      documentIds: scopedDocs,
+      contextPrefix,
+    });
   };
 
   const handleExplainNode = async () => {
@@ -410,6 +430,23 @@ export function GraphExplorerPage() {
     }
   };
 
+  const graphChatPanel = (
+    <IntegratedChatPanel
+      className="h-[580px] min-h-0"
+      messages={chatMessages}
+      sending={chatSending}
+      error={chatError}
+      selectedSource={chatSelectedSource}
+      onSelectSource={setChatSelectedSource}
+      onSend={handleGraphChatSend}
+      onClearChat={resetGraphChat}
+      contextLabel={nodeDetail && useSelectedNodeContext ? `${nodeDetail.label} (${nodeDetail.type})` : null}
+      onClearContext={() => setUseSelectedNodeContext(false)}
+      footerMeta={nodeDetail && useSelectedNodeContext ? `Scoped to ${nodeDetail.label}` : `${hierarchy.nodes.length} visible graph nodes`}
+      placeholder={nodeDetail && useSelectedNodeContext ? `Ask about "${nodeDetail.label}" and its connections…` : 'Ask about concepts, entities, or relationships…'}
+    />
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-5">
       <header className="flex min-w-0 flex-col gap-2">
@@ -421,6 +458,11 @@ export function GraphExplorerPage() {
       </header>
 
       {statusMessage ? <SuccessBanner message={statusMessage} /> : null}
+      {isDemoMode() ? (
+        <div role="status" className="surface-soft px-4 py-3 text-[14px] text-blue-800">
+          Demo mode: graph, document, topic, connection, and chat responses use mock data.
+        </div>
+      ) : null}
       {truncated ? (
         <div role="status" className="surface-soft px-4 py-3 text-[14px] font-medium text-blue-900">
           Showing the first <span className="font-mono-num">200</span> nodes. Apply a document or
@@ -431,6 +473,26 @@ export function GraphExplorerPage() {
         <div role="status" className="surface-soft px-4 py-3 text-[14px] font-medium text-blue-900">
           Highlighting <span className="font-mono-num">{highlightedIds.size}</span> concept(s) cited
           in your latest chat answer.
+        </div>
+      ) : null}
+      {topicFilter ? (
+        <div
+          role="status"
+          className="surface-soft flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[14px] font-medium text-blue-900"
+        >
+          <span>Showing concepts linked to the selected topic.</span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setTopicFilter('');
+              const next = new URLSearchParams(searchParams);
+              next.delete('topic_id');
+              setSearchParams(next, { replace: true });
+            }}
+          >
+            Show all topics
+          </Button>
         </div>
       ) : null}
 
@@ -444,6 +506,7 @@ export function GraphExplorerPage() {
               value={docFilter}
               onChange={(event) => {
                 setDocFilter(event.target.value);
+                setSelectedDocIds(event.target.value ? [event.target.value] : []);
                 setCenterNodeId('');
               }}
             >
@@ -487,6 +550,15 @@ export function GraphExplorerPage() {
             <Button variant="primary" size="sm" onClick={openCreateNode}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Add node</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="lg:hidden"
+              onClick={() => setChatPanelOpen((prev) => !prev)}
+            >
+              <MessageSquare className="h-4 w-4" aria-hidden="true" />
+              <span>{chatPanelOpen ? 'Hide AI Chat' : 'Show AI Chat'}</span>
             </Button>
           </div>
         </div>
@@ -532,157 +604,133 @@ export function GraphExplorerPage() {
         </Card>
       ) : null}
 
-      {/* Main Graph + Detail panel */}
+      <DocumentUploadPanel
+        documents={documents}
+        selectedDocIds={selectedDocIds}
+        onToggleDoc={(id) => setSelectedDocIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+        onSelectAll={setSelectedDocIds}
+        onDocumentsUpdated={updateDocuments}
+        onGenerateGraph={generateGraphForDocuments}
+        generating={generating}
+      />
+      {/* Main Graph + Integrated AI Chat & Inspector panel */}
       {loading ? (
         <CardSkeleton lines={6} />
       ) : error ? (
         <ErrorBanner message={error} onRetry={loadGraph} />
-      ) : graphNodes.length === 0 ? (
+      ) : graphNodes.length === 0 && documents.length === 0 ? (
         <EmptyState
           title="No concepts match this view"
           description="Upload a document or add a manual concept node to start building your knowledge graph."
           action={<Button onClick={openCreateNode}>Add node</Button>}
         />
       ) : (
-        <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-          <Card className="h-[460px] min-w-0 overflow-hidden sm:h-[540px]">
-            <ReactFlow
-              nodes={flowNodes}
-              edges={flowEdges}
-              nodeTypes={nodeTypes}
-              onNodeClick={(_event, node) => {
-                void loadNodeDetail(node.id);
-              }}
-              fitView
-              minZoom={0.35}
-              maxZoom={2}
-              aria-label="Interactive knowledge graph canvas"
-            >
-              <Background color="hsl(218 65% 84%)" gap={24} size={1.2} />
-              <Controls showInteractive={false} />
-            </ReactFlow>
-          </Card>
-
-          {/* Node inspector */}
-          <Card className="flex min-w-0 flex-col gap-4 p-5">
-            {!selectedNodeId ? (
-              <div className="flex flex-col gap-2">
-                <h2 className="text-[18px] font-semibold text-blue-900">Concept details</h2>
-                <p className="text-[15px] text-blue-800">
-                  Select a node on the canvas to read its summary, expand neighbors, explain how it
-                  fits your notes, or edit its relationships.
-                </p>
-                <p className="font-mono-num pt-1 text-[14px] text-blue-700">
-                  {graphNodes.length} nodes · {graphEdges.length} edges
-                </p>
-              </div>
-            ) : detailLoading ? (
-              <CardSkeleton lines={4} />
-            ) : detailError ? (
-              <ErrorBanner message={detailError} onRetry={() => loadNodeDetail(selectedNodeId)} />
-            ) : nodeDetail ? (
-              <div className="flex min-w-0 flex-col gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="wrap-anywhere text-[20px] font-semibold text-blue-900">
-                      {nodeDetail.label}
-                    </h2>
-                    <StatusBadge label={nodeDetail.manual ? 'Manual' : nodeDetail.type} />
-                  </div>
-                  {nodeDetail.description ? (
-                    <p className="text-[15px] text-blue-800">{nodeDetail.description}</p>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="secondary" size="sm" onClick={() => setCenterNodeId(nodeDetail.id)}>
-                    Expand neighbors
-                  </Button>
-                  <Button variant="primary" size="sm" loading={explaining} onClick={handleExplainNode}>
-                    <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    <span>Explain</span>
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={openEditNode}>
-                    <Pencil className="h-4 w-4" aria-hidden="true" />
-                    <span>Edit</span>
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={handleDeleteNode}>
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    <span>Delete</span>
-                  </Button>
-                </div>
-
-                {explanation ? (
-                  <div className="surface-soft flex flex-col gap-2 p-4">
-                    <p className="text-[14px] font-semibold text-blue-900">Concept explanation</p>
-                    <p className="text-[15px] text-blue-800">{explanation.explanation}</p>
-                    {explanation.sources[0] ? (
-                      <div className="pt-1">
-                        <HangingQuote>{explanation.sources[0].passage}</HangingQuote>
-                        <p className="wrap-anywhere mt-1 text-[14px] text-blue-700">
-                          {explanation.sources[0].filename} · p.
-                          <span className="font-mono-num">{explanation.sources[0].page}</span>
-                        </p>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {nodeDetail.neighbors && nodeDetail.neighbors.length > 0 ? (
-                  <div className="flex flex-col gap-2">
-                    <h3 className="text-[15px] font-semibold text-blue-900">Relationships</h3>
-                    <ul className="flex flex-col gap-2">
-                      {nodeDetail.neighbors.map((nb) => {
-                        const rawEdge = graphEdges.find((e) => e.id === nb.edge_id);
-                        return (
-                          <li
-                            key={nb.edge_id}
-                            className="flex flex-col gap-1.5 rounded-control border border-blue-100 bg-blue-50 px-3 py-2"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-[14px] text-blue-800">
-                                {nb.relation} →{' '}
-                                <button
-                                  type="button"
-                                  onClick={() => loadNodeDetail(nb.node.id)}
-                                  className="font-semibold text-blue-900 underline decoration-blue-300 underline-offset-2 hover:text-blue-600"
-                                >
-                                  {nb.node.label}
-                                </button>
-                              </span>
-                              <span className="font-mono-num text-[14px] text-blue-700">
-                                {nb.confidence.toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {rawEdge ? (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => openEditEdge(rawEdge)}
-                                >
-                                  Edit edge
-                                </Button>
-                              ) : null}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleDeleteEdge(nb.edge_id)}
-                              >
-                                Remove
-                              </Button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </Card>
+        <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(300px,3fr)]">
+          <div className="flex min-w-0 flex-col gap-5">
+            <KnowledgeGraphCanvas
+              hierarchyNodes={hierarchy.nodes}
+              hierarchyEdges={hierarchy.edges}
+              selectedNodeId={selectedNodeId}
+              highlightedIds={highlightedIds}
+              viewMode={viewMode}
+              onChangeViewMode={setViewMode}
+              onNodeClick={handleHierarchyNodeClick}
+              onExpandAll={expandAll}
+              onCollapseAll={collapseAll}
+              onResetLayout={resetLayout}
+              chatOpen={chatPanelOpen}
+              onToggleChat={() => setChatPanelOpen((open) => !open)}
+              fullscreenChatSlot={graphChatPanel}
+            />
+            <NodeDetailsPanel
+              selectedHierarchyNode={selectedHierarchyNode}
+              nodeDetail={nodeDetail}
+              detailLoading={detailLoading}
+              detailError={detailError}
+              explanation={explanation}
+              explaining={explaining}
+              documents={documents}
+              graphEdges={graphEdges}
+              totalNodes={hierarchy.nodes.length}
+              totalEdges={hierarchy.edges.length}
+              onRetryDetail={(id) => void loadNodeDetail(id)}
+              onToggleExpand={toggleExpanded}
+              onExplain={() => void handleExplainNode()}
+              onEditNode={openEditNode}
+              onRequestDeleteNode={() => setConfirmDeleteNodeOpen(true)}
+              onSelectNeighbor={(id) => void loadNodeDetail(id)}
+              onEditEdge={openEditEdge}
+              onRequestDeleteEdge={(id, label) => setDeleteEdgeTarget({ id, label })}
+            />
+          </div>
+          {viewMode !== 'fullscreen' ? (
+            chatPanelOpen ? (
+              <div className="min-h-0 lg:sticky lg:top-6">{graphChatPanel}</div>
+            ) : (
+              <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setChatPanelOpen(true)}>
+                Show AI Chat
+              </Button>
+            )
+          ) : null}
         </div>
       )}
+      {/* Delete node confirmation dialog */}
+      <Dialog
+        open={confirmDeleteNodeOpen}
+        title="Delete concept node?"
+        description="This removes the concept and its connected edges from your knowledge graph."
+        onClose={() => setConfirmDeleteNodeOpen(false)}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setConfirmDeleteNodeOpen(false)}
+              disabled={deletingNode}
+            >
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={handleDeleteNode} loading={deletingNode}>
+              Delete concept
+            </Button>
+          </>
+        }
+      >
+        {nodeDetail ? (
+          <p className="wrap-anywhere text-[16px] font-medium text-blue-900">{nodeDetail.label}</p>
+        ) : null}
+      </Dialog>
+
+      {/* Delete edge confirmation dialog */}
+      <Dialog
+        open={Boolean(deleteEdgeTarget)}
+        title="Remove connection?"
+        description="This removes the relationship between these two concepts."
+        onClose={() => setDeleteEdgeTarget(null)}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setDeleteEdgeTarget(null)}
+              disabled={deletingEdge}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => deleteEdgeTarget && void handleDeleteEdge(deleteEdgeTarget.id)}
+              loading={deletingEdge}
+            >
+              Remove connection
+            </Button>
+          </>
+        }
+      >
+        {deleteEdgeTarget ? (
+          <p className="wrap-anywhere text-[16px] font-medium text-blue-900">
+            {deleteEdgeTarget.label}
+          </p>
+        ) : null}
+      </Dialog>
 
       {/* Create / Edit node dialog */}
       <Dialog

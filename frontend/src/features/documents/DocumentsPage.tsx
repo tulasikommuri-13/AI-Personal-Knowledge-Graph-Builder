@@ -14,6 +14,7 @@ import {
   ErrorBanner,
   StatusBadge,
   SuccessBanner,
+  WarningBanner,
 } from '../../components/ui/Feedback';
 import { useToast } from '../../hooks/useToast';
 import { describeDocStatus, formatBytes, formatRelativeDate } from '../../utils/statusText';
@@ -31,6 +32,7 @@ export function DocumentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -120,12 +122,23 @@ export function DocumentsPage() {
 
   const handleFile = async (file: File) => {
     setUploadError(null);
+    setUploadWarning(null);
     setUploadSuccess(null);
 
     const validationMessage = validateUploadFile(file);
     if (validationMessage) {
       setUploadError(validationMessage);
+      notify(validationMessage, 'action');
       return;
+    }
+
+    const duplicate = documents.some(
+      (doc) => doc.filename.toLowerCase() === file.name.toLowerCase()
+    );
+    if (duplicate) {
+      const warnMsg = `Warning: "${file.name}" is already in your library. Uploading again will create another entry.`;
+      setUploadWarning(warnMsg);
+      notify(`Duplicate document: "${file.name}" already exists.`, 'warning');
     }
 
     setUploading(true);
@@ -276,6 +289,12 @@ export function DocumentsPage() {
         {uploadError ? (
           <div className="mt-4">
             <ErrorBanner message={uploadError} />
+          </div>
+        ) : null}
+
+        {uploadWarning ? (
+          <div className="mt-4">
+            <WarningBanner message={uploadWarning} />
           </div>
         ) : null}
 
@@ -467,7 +486,7 @@ export function DocumentsPage() {
             <Button variant="outline" onClick={() => setDeleteTarget(null)} disabled={deleting}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={confirmDelete} loading={deleting}>
+            <Button variant="danger" onClick={confirmDelete} loading={deleting}>
               Delete document
             </Button>
           </>
