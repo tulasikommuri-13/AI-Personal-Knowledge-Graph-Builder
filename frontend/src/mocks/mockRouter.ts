@@ -276,6 +276,7 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
       return apiError(401, 'UNAUTHORIZED', 'Action needed: sign in again to continue.');
     }
     const docId = url.searchParams.get('document_id');
+    const docIdsParam = url.searchParams.get('document_ids');
     const topicId = url.searchParams.get('topic_id');
     const type = url.searchParams.get('type');
     const center = url.searchParams.get('center');
@@ -290,6 +291,17 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
           n.document_ids.some((id) => topicDocs.has(id))
         );
       }
+    }
+    if (docIdsParam) {
+      const wanted = new Set(
+        docIdsParam
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      );
+      filteredNodes = filteredNodes.filter((n) =>
+        n.document_ids.some((id) => wanted.has(id))
+      );
     }
     if (docId) {
       filteredNodes = filteredNodes.filter((n) => n.document_ids.includes(docId));
