@@ -1,8 +1,12 @@
+
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
+from langfuse.langchain import CallbackHandler
 
-load_dotenv()
+env_path = Path(__file__).resolve().parents[3] / ".env"
+load_dotenv(env_path)
 
 llm = ChatGroq(
     model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
@@ -11,9 +15,27 @@ llm = ChatGroq(
 )
 
 
+def invoke_llm(prompt, operation="llm-call"):
+    handler = CallbackHandler()
+
+    response = llm.invoke(
+        prompt,
+        config={
+            "callbacks": [handler],
+            "run_name": operation
+        }
+    )
+
+    return response
+
+
 def test_llm():
-    response = llm.invoke("Explain a knowledge graph in two simple sentences.")
-    print("LangChain + Groq working!")
+    response = invoke_llm(
+        "Explain a knowledge graph in two simple sentences.",
+        "knowledge-graph-test"
+    )
+
+    print("LangChain + Groq + Langfuse working!")
     print(response.content)
 
 

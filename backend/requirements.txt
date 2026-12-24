@@ -1,4 +1,5 @@
-﻿fastapi>=0.115,<1
+﻿
+fastapi>=0.115,<1
 uvicorn[standard]>=0.30
 pydantic-settings>=2.4
 python-multipart>=0.0.9
@@ -11,6 +12,16 @@ python-pptx>=1.0
 spacy>=3.7
 pytest>=8
 httpx>=0.27
+
 neo4j>=5.25
 faiss-cpu>=1.8
 prometheus-client>=0.20
+
+groq
+langchain-core
+langchain-groq
+sentence-transformers
+tenacity
+langfuse
+numpy
+python-dotenv

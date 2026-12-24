@@ -1,8 +1,14 @@
 
-from langchain_core.output_parsers import PydanticOutputParser
-from langchain_core.prompts import PromptTemplate
+from groq import (
+    RateLimitError,
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError
+)
 
-from groq import RateLimitError, APIConnectionError, APITimeoutError, InternalServerError
+from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.exceptions import OutputParserException
+from langchain_core.prompts import PromptTemplate
 
 from tenacity import (
     retry,
@@ -11,11 +17,14 @@ from tenacity import (
     retry_if_exception_type
 )
 
-from .llm import llm
-from .extraction_schemas import ExtractionResult
+from app.schemas.models import ExtractionResult, Relation
+from .llm import invoke_llm
+from .extraction_schemas import RelationshipExtraction
 
 
-parser = PydanticOutputParser(pydantic_object=ExtractionResult)
+parser = PydanticOutputParser(
+    pydantic_object=RelationshipExtraction
+)
 
 
 prompt = PromptTemplate(
@@ -28,7 +37,7 @@ Rules:
 1. Identify the source concept.
 2. Identify the relationship.
 3. Identify the target concept.
-4. Use short uppercase relationship names.
+4. Use short lowercase relationship names.
 5. Do not invent information.
 6. If no relationships are present, return an empty list.
 
@@ -49,23 +58,41 @@ Text:
         RateLimitError,
         APIConnectionError,
         APITimeoutError,
-        InternalServerError
+        InternalServerError,
+        OutputParserException
     )),
     wait=wait_exponential(multiplier=1, min=2, max=10),
     stop=stop_after_attempt(3),
     reraise=True
 )
 def extract_relationships(text: str) -> ExtractionResult:
+
+    if not text.strip():
+        return ExtractionResult()
+
     formatted_prompt = prompt.format(text=text)
 
-    response = llm.invoke(formatted_prompt)
+    response = invoke_llm(
+        formatted_prompt,
+        operation="relationship-extraction"
+    )
 
-    result = parser.parse(response.content)
+    extracted = parser.parse(response.content)
 
-    return result
+    relations = [
+        Relation(
+            source=item.source,
+            target=item.target,
+            type=item.relationship.lower()
+        )
+        for item in extracted.relationships
+    ]
+
+    return ExtractionResult(relations=relations)
 
 
 if __name__ == "__main__":
+
     sample_text = """
     Python is widely used in Machine Learning.
     TensorFlow is a framework for Deep Learning.
@@ -73,5 +100,5 @@ if __name__ == "__main__":
 
     result = extract_relationships(sample_text)
 
-    print("AI relationship extraction successful!")
+    print("Relationship extraction successful!")
     print(result.model_dump_json(indent=2))

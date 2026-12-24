@@ -7,24 +7,5 @@ class Relationship(BaseModel):
     target: str = Field(min_length=1)
 
 
-class ExtractionResult(BaseModel):
+class RelationshipExtraction(BaseModel):
     relationships: list[Relationship] = Field(default_factory=list)
-
-if __name__ == "__main__":
-    result = ExtractionResult(
-        relationships=[
-            Relationship(
-                source="Python",
-                relationship="USED_IN",
-                target="Machine Learning"
-            ),
-            Relationship(
-                source="TensorFlow",
-                relationship="USED_FOR",
-                target="Deep Learning"
-            )
-        ]
-    )
-
-    print("Pydantic validation successful!")
-    print(result.model_dump_json(indent=2))
