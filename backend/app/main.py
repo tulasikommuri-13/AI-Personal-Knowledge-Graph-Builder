@@ -1,6 +1,6 @@
 
 """FastAPI application setup and lifecycle management."""
-
+from app.api import ai
 from contextlib import asynccontextmanager
 import logging
 from typing import AsyncIterator
@@ -179,7 +179,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(graph.router)
-
+app.include_router(ai.router)
 
 @app.get("/metrics", include_in_schema=False)
 async def metrics() -> Response:

@@ -6,7 +6,7 @@ from langchain_groq import ChatGroq
 from langfuse.langchain import CallbackHandler
 
 env_path = Path(__file__).resolve().parents[3] / ".env"
-load_dotenv(env_path)
+load_dotenv(env_path, override=False)
 
 llm = ChatGroq(
     model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
