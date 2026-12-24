@@ -4,7 +4,7 @@ import logging
 import os
 import tempfile
 
-from app.db.mongo import get_database, get_files
+from app.db.mongo import get_database, get_file_id, get_files
 from app.ingestion.entities import extract_entities
 from app.ingestion.grouping import persist_entity_candidates
 from app.ingestion.parser import parse_and_chunk
@@ -50,7 +50,8 @@ async def run_ingestion(document_id: str, owner_id: str):
         fd, path = tempfile.mkstemp(suffix=os.path.splitext(doc["filename"])[1])
         os.close(fd)
         try:
-            data = get_files().open_download_stream(doc["file_id"]).read()
+            grid_out = await get_files().open_download_stream(get_file_id(doc["file_id"]))
+            data = await grid_out.read()
             with open(path, "wb") as stream:
                 stream.write(data)
             chunks = parse_and_chunk(path, doc.get("mime", ""))

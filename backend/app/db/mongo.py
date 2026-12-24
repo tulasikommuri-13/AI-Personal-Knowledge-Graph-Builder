@@ -1,8 +1,8 @@
 """MongoDB and GridFS lifecycle helpers."""
 import logging
 
-from gridfs import GridFSBucket
-from motor.motor_asyncio import AsyncIOMotorClient
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 
 from app.core.config import get_settings
 from app.core.metrics import STORE_FAILURES, STORE_OPERATIONS
@@ -24,7 +24,7 @@ def connect():
         return
     client = AsyncIOMotorClient(settings.mongodb_uri, serverSelectionTimeoutMS=5000)
     database = client[settings.mongodb_db]
-    files = GridFSBucket(database)
+    files = AsyncIOMotorGridFSBucket(database)
 
 
 async def initialize():
@@ -81,3 +81,8 @@ def get_files():
     if files is None:
         raise RuntimeError("GridFS is not configured.")
     return files
+
+
+def get_file_id(file_id: str) -> ObjectId:
+    """Convert the persisted string representation to a GridFS ObjectId."""
+    return ObjectId(file_id)

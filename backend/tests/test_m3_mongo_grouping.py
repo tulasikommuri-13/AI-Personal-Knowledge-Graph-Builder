@@ -2,6 +2,9 @@
 import asyncio
 from copy import deepcopy
 
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorGridFSBucket
+
 from app.db import mongo
 from app.ingestion.grouping import persist_entity_candidates, remove_document_provenance
 from app.ingestion import pipeline
@@ -49,6 +52,27 @@ class Database:
         self.topics = Collection(); self.duplicates = Collection()
 
 
+def test_mongo_connect_uses_motor_async_gridfs_bucket(monkeypatch):
+    monkeypatch.setattr(mongo, "client", None)
+    monkeypatch.setattr(mongo, "database", None)
+    monkeypatch.setattr(mongo, "files", None)
+    monkeypatch.setattr(
+        mongo,
+        "get_settings",
+        lambda: type("Settings", (), {
+            "mongodb_uri": "mongodb://localhost:27017",
+            "mongodb_db": "test",
+        })(),
+    )
+
+    async def connect_and_assert_bucket():
+        mongo.connect()
+        assert isinstance(mongo.get_files(), AsyncIOMotorGridFSBucket)
+        mongo.close()
+
+    asyncio.run(connect_and_assert_bucket())
+
+
 def test_mongo_initialize_pings_and_creates_owner_scoped_indexes(monkeypatch):
     calls = []
     class Admin:
@@ -83,15 +107,23 @@ def test_ingestion_passes_generated_embeddings_and_stable_chunk_ids(monkeypatch,
     class Documents(Collection):
         async def find_one(self, query):
             if query.get("_id") == "doc" and query.get("owner_id") == "owner":
-                return {"_id": "doc", "owner_id": "owner", "filename": "x.txt", "file_id": "f"}
+                return {
+                    "_id": "doc",
+                    "owner_id": "owner",
+                    "filename": "x.txt",
+                    "file_id": db.documents.rows["doc"]["file_id"],
+                }
             return None
     db.documents = Documents()
     db.documents.rows["doc"] = {"_id": "doc", "owner_id": "owner", "filename": "x.txt",
-                                 "file_id": "f", "status": "queued"}
+                                 "file_id": str(ObjectId()), "status": "queued"}
     class Files:
-        def open_download_stream(self, _):
+        async def open_download_stream(self, _):
             from io import BytesIO
-            return BytesIO(b"content")
+            class AsyncFile:
+                async def read(self):
+                    return BytesIO(b"content").read()
+            return AsyncFile()
     captured = {}
     class NLP:
         def embed(self, chunks):

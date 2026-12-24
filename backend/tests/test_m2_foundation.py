@@ -7,6 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from bson import ObjectId
+from gridfs.errors import NoFile
 from fastapi.testclient import TestClient
 from docx import Document
 from pptx import Presentation
@@ -64,10 +66,19 @@ class MemoryDB:
 
 class MemoryFiles:
     def __init__(self): self.data={}; self.deleted=[]
-    def upload_from_stream(self, name, data, metadata=None):
-        key=str(uuid.uuid4()); self.data[key]=bytes(data); return key
-    def open_download_stream(self, key): return io.BytesIO(self.data[key])
-    def delete(self, key): self.deleted.append(key); self.data.pop(key,None)
+    async def upload_from_stream(self, name, data, metadata=None):
+        key=str(ObjectId()); self.data[key]=bytes(data); return ObjectId(key)
+    async def open_download_stream(self, key):
+        return AsyncMemoryFile(self.data[str(key)])
+    async def delete(self, key):
+        key=str(key)
+        if key not in self.data: raise NoFile('file not found')
+        self.deleted.append(key); self.data.pop(key,None)
+
+
+class AsyncMemoryFile:
+    def __init__(self, data): self.data=io.BytesIO(data)
+    async def read(self): return self.data.read()
 
 
 @pytest.fixture
@@ -159,6 +170,56 @@ def test_document_owner_isolation_on_get_delete(client):
     assert client.get('/documents/'+owned['document_id'],headers=headers).status_code==404
     assert client.delete('/documents/'+owned['document_id'],headers=headers).status_code==404
     assert owned['document_id'] in client.db.documents.rows
+
+
+def test_document_delete_awaits_gridfs_and_removes_file(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    uploaded=client.post('/upload',headers=headers,files={'file':('a.txt',b'a','text/plain')}).json()
+    file_id=client.db.documents.rows[uploaded['document_id']]['file_id']
+
+    response=client.delete('/documents/'+uploaded['document_id'],headers=headers)
+
+    assert response.status_code==204
+    assert file_id in client.files.deleted
+    assert file_id not in client.files.data
+
+
+def test_document_metadata_insert_failure_removes_uploaded_gridfs_file(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    async def fail_insert(_):
+        raise RuntimeError('metadata insert failed')
+    client.db.documents.insert_one=fail_insert
+
+    with pytest.raises(RuntimeError,match='metadata insert failed'):
+        client.post('/upload',headers=headers,files={'file':('a.txt',b'a','text/plain')})
+
+    assert len(client.files.deleted)==1
+    assert client.files.data=={}
+
+
+def test_document_delete_surfaces_gridfs_failure_and_retains_metadata(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    uploaded=client.post('/upload',headers=headers,files={'file':('a.txt',b'a','text/plain')}).json()
+    async def fail_delete(_):
+        raise RuntimeError('GridFS delete failed')
+    client.files.delete=fail_delete
+
+    with pytest.raises(RuntimeError,match='GridFS delete failed'):
+        client.delete('/documents/'+uploaded['document_id'],headers=headers)
+
+    assert uploaded['document_id'] in client.db.documents.rows
+
+
+def test_document_delete_is_idempotent_when_gridfs_file_is_already_missing(client):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    uploaded=client.post('/upload',headers=headers,files={'file':('a.txt',b'a','text/plain')}).json()
+    file_id=client.db.documents.rows[uploaded['document_id']]['file_id']
+    client.files.data.pop(file_id)
+
+    response=client.delete('/documents/'+uploaded['document_id'],headers=headers)
+
+    assert response.status_code==204
+    assert uploaded['document_id'] not in client.db.documents.rows
 
 
 def test_delete_calls_sync_and_async_integration_stubs(client,monkeypatch):
