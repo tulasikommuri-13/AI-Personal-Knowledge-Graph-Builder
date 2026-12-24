@@ -11,3 +11,6 @@ python-pptx>=1.0
 spacy>=3.7
 pytest>=8
 httpx>=0.27
+neo4j>=5.25
+faiss-cpu>=1.8
+prometheus-client>=0.20

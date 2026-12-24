@@ -17,6 +17,7 @@ from fastapi.routing import APIRoute
 from app.db import mongo
 from app.services import integrations
 from app.ingestion import parser
+from app.graph.neo4j_store import Neo4jStore
 
 
 class Collection:
@@ -32,6 +33,8 @@ class Collection:
         return deepcopy(row) if row else None
     async def insert_one(self, row):
         self.rows[row['_id']] = deepcopy(row)
+    async def insert_many(self, rows):
+        for row in rows: self.rows[row['_id']] = deepcopy(row)
     async def update_one(self, query, update):
         row = next((r for r in self.rows.values() if self._match(r, query)), None)
         if row: row.update(update.get('$set', {}))
@@ -72,6 +75,7 @@ def client(monkeypatch):
     db=MemoryDB(); files=MemoryFiles()
     monkeypatch.setattr(mongo,'database',db); monkeypatch.setattr(mongo,'files',files)
     monkeypatch.setattr(mongo,'connect',lambda:None); monkeypatch.setattr(mongo,'close',lambda:None)
+    monkeypatch.setattr(Neo4jStore,'connect',lambda self:False)
     monkeypatch.setattr(integrations,'vector_store',None); monkeypatch.setattr(integrations,'graph_store',None)
     with TestClient(app) as c:
         c.db=db; c.files=files
@@ -170,9 +174,21 @@ def test_delete_calls_sync_and_async_integration_stubs(client,monkeypatch):
     assert [c[0] for c in calls]==['vector','graph']
 
 
+def test_delete_retains_mongo_document_when_external_cleanup_fails(client,monkeypatch):
+    token=register(client); headers={'Authorization':f'Bearer {token}'}
+    uploaded=client.post('/upload',headers=headers,files={'file':('retry.txt',b'retry','text/plain')}).json()
+    class BrokenVectors:
+        def delete(self,owner_id,document_id): raise RuntimeError('vector store unavailable')
+    monkeypatch.setattr(integrations,'vector_store',BrokenVectors())
+    with pytest.raises(RuntimeError,match='vector store unavailable'):
+        client.delete('/documents/'+uploaded['document_id'],headers=headers)
+    assert uploaded['document_id'] in client.db.documents.rows
+
+
 def test_lifespan_marks_interrupted_jobs_failed(monkeypatch):
     db=MemoryDB(); db.documents.rows['d']={'_id':'d','owner_id':'u','status':'graphing'}
     monkeypatch.setattr(mongo,'database',db); monkeypatch.setattr(mongo,'connect',lambda:None); monkeypatch.setattr(mongo,'close',lambda:None)
+    monkeypatch.setattr(Neo4jStore,'connect',lambda self:False)
     with TestClient(app): pass
     row=db.documents.rows['d']
     assert row['status']=='failed'

@@ -5,14 +5,20 @@ import logging
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pymongo.errors import PyMongoError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.api import auth, documents, health
+from app.api import auth, documents, graph, health
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.metrics import HTTP_LATENCY, HTTP_REQUESTS, STORE_FAILURES, STORE_OPERATIONS
 from app.db import mongo
+from app.graph.neo4j_store import Neo4jStore
+from app.services import integrations
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -30,10 +36,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Initialize optional storage and mark interrupted jobs after restarts."""
     configure_logging(settings.log_level)
 
+    graph_store = Neo4jStore()
+    connected_graph = False
+    vector_store = None
     try:
         mongo.connect()
+        if mongo.client is not None:
+            await mongo.initialize()
     except Exception:
-        logger.exception("MongoDB connection setup failed; starting without storage")
+        logger.error("MongoDB connection setup failed; starting without storage")
 
     try:
         if mongo.database is not None:
@@ -46,11 +57,33 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                     }
                 },
             )
+        try:
+            connected_graph = graph_store.connect()
+            if connected_graph:
+                integrations.register_graph_store(graph_store)
+        except Exception:
+            logger.error("Neo4j unavailable; starting without graph storage")
+        try:
+            if integrations.vector_store is None:
+                from app.vector.faiss_store import FaissVectorStore
+                vector_store = FaissVectorStore(settings.faiss_index_dir or None)
+                integrations.register_vector_store(vector_store)
+        except Exception:
+            logger.exception("FAISS unavailable; starting without vector storage")
         yield
     except Exception:
         logger.exception("Application lifespan encountered an error")
         raise
     finally:
+        if connected_graph and integrations.graph_store is graph_store:
+            integrations.register_graph_store(None)
+        if vector_store is not None and integrations.vector_store is vector_store:
+            integrations.register_vector_store(None)
+        if connected_graph:
+            try:
+                graph_store.close()
+            except Exception:
+                logger.exception("Neo4j shutdown failed")
         try:
             mongo.close()
         except Exception:
@@ -62,6 +95,18 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(PyMongoError)
+async def mongo_error_handler(_: Request, _exc: PyMongoError) -> JSONResponse:
+    STORE_OPERATIONS.labels("mongodb", "request", "error").inc()
+    STORE_FAILURES.labels("mongodb", "request").inc()
+    logger.error("MongoDB operation failed")
+    return JSONResponse(status_code=503, content={
+        "error": {"code": "DATABASE_UNAVAILABLE", "message": "Database operation failed."}
+    })
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url],
@@ -74,7 +119,12 @@ register_exception_handlers(app)
 
 @app.middleware("http")
 async def request_logging(request: Request, call_next) -> Response:
+    import time
+    started = time.perf_counter()
     response = await call_next(request)
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    HTTP_REQUESTS.labels(request.method, route, str(response.status_code)).inc()
+    HTTP_LATENCY.labels(request.method, route).observe(time.perf_counter() - started)
     logger.info(
         "%s %s %s",
         request.method,
@@ -87,6 +137,12 @@ async def request_logging(request: Request, call_next) -> Response:
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(documents.router)
+app.include_router(graph.router)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/")
