@@ -8,6 +8,7 @@ from app.core.security import get_current_user
 from app.db.mongo import get_database, get_files
 from app.schemas.models import UploadResponse
 from app.ingestion.pipeline import run_ingestion
+from app.ingestion.grouping import remove_document_provenance
 router=APIRouter(tags=['documents'])
 ALLOWED={'.pdf','application/pdf','.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','.pptx','application/vnd.openxmlformats-officedocument.presentationml.presentation','.txt','text/plain','.md','text/markdown'}
 @router.post('/upload',response_model=UploadResponse,status_code=202)
@@ -41,13 +42,17 @@ async def get_chunk(document_id:str,chunk_id:str,user=Depends(get_current_user))
 async def delete_document(document_id:str,user=Depends(get_current_user)):
     owner=str(user['_id']); db=get_database(); doc=await db.documents.find_one({'_id':document_id,'owner_id':owner})
     if not doc: raise AppError(404,'NOT_FOUND','Document not found.')
-    await db.chunks.delete_many({'document_id':document_id,'owner_id':owner}); await db.documents.delete_one({'_id':document_id,'owner_id':owner})
+    from app.services import integrations
+    # Remove external data first. If a store is unavailable, retain the Mongo
+    # document so the owner can retry deletion and the operation is idempotent.
+    await _call_optional(integrations.vector_store, 'delete', owner, document_id)
+    await _call_optional(integrations.graph_store, 'delete_document', owner, document_id)
+    await remove_document_provenance(db,owner,document_id)
+    await db.chunks.delete_many({'document_id':document_id,'owner_id':owner})
+    await db.documents.delete_one({'_id':document_id,'owner_id':owner})
     if doc.get('file_id'):
         try: get_files().delete(doc['file_id'])
         except Exception: pass
-    from app.services import integrations
-    await _call_optional(integrations.vector_store, 'delete', owner, document_id)
-    await _call_optional(integrations.graph_store, 'delete_document', owner, document_id)
 async def _call(fn,*args):
     import inspect
     result=fn(*args)

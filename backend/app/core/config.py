@@ -25,10 +25,11 @@ class Settings(BaseSettings):
 
     # Databases
     mongodb_uri: str = ""
-    mongodb_db: str = "ai_kg"
+    mongodb_db: str = "knovi_ai"
     neo4j_uri: str = ""
     neo4j_username: str = ""
     neo4j_password: str = ""
+    faiss_index_dir: str = ""
 
     # LLM & Tracing
     groq_api_key: str = ""
