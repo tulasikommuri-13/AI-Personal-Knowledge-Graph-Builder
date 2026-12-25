@@ -66,16 +66,21 @@ export function DocumentsPage() {
             if (!exists) return [updated, ...prev];
             return prev.map((d) => (d.id === updated.id ? updated : d));
           });
-          if (updated.status !== 'ready' && updated.status !== 'failed') {
+          if (
+            updated.status !== 'completed'
+            && updated.status !== 'ready'
+            && updated.status !== 'failed'
+          ) {
             pollDocument(docId);
           } else {
             stopPolling(docId);
-            if (updated.status === 'ready') {
+            if (updated.status === 'completed' || updated.status === 'ready') {
               notify(`Ready: "${updated.filename}" is indexed in your graph.`, 'success');
             }
           }
         } catch {
-          stopPolling(docId);
+          if (!mountedRef.current) return;
+          pollDocument(docId);
         }
       }, POLL_INTERVAL_MS);
 
@@ -92,7 +97,11 @@ export function DocumentsPage() {
       if (!mountedRef.current) return;
       setDocuments(response.documents);
       for (const doc of response.documents) {
-        if (doc.status !== 'ready' && doc.status !== 'failed') {
+        if (
+          doc.status !== 'completed'
+          && doc.status !== 'ready'
+          && doc.status !== 'failed'
+        ) {
           pollDocument(doc.id);
         }
       }
@@ -120,44 +129,77 @@ export function DocumentsPage() {
     };
   }, [loadDocuments]);
 
-  const handleFile = async (file: File) => {
+  const handleFiles = async (files: File[]) => {
     setUploadError(null);
     setUploadWarning(null);
     setUploadSuccess(null);
 
-    const validationMessage = validateUploadFile(file);
-    if (validationMessage) {
-      setUploadError(validationMessage);
-      notify(validationMessage, 'action');
-      return;
+    const validFiles: File[] = [];
+    const validationMessages: string[] = [];
+    for (const file of files) {
+      const validationMessage = validateUploadFile(file);
+      if (validationMessage) {
+        validationMessages.push(validationMessage);
+        continue;
+      }
+      validFiles.push(file);
+      const duplicate = documents.some(
+        (doc) => doc.filename.toLowerCase() === file.name.toLowerCase()
+      );
+      if (duplicate) {
+        const warnMsg = `Warning: "${file.name}" is already in your library. Uploading again will create another entry.`;
+        setUploadWarning(warnMsg);
+        notify(`Duplicate document: "${file.name}" already exists.`, 'warning');
+      }
     }
-
-    const duplicate = documents.some(
-      (doc) => doc.filename.toLowerCase() === file.name.toLowerCase()
-    );
-    if (duplicate) {
-      const warnMsg = `Warning: "${file.name}" is already in your library. Uploading again will create another entry.`;
-      setUploadWarning(warnMsg);
-      notify(`Duplicate document: "${file.name}" already exists.`, 'warning');
+    if (validationMessages.length > 0) {
+      setUploadError(validationMessages.join(' '));
+    }
+    if (validFiles.length === 0) {
+      return;
     }
 
     setUploading(true);
     try {
-      const uploaded = await api.uploadDocument(file);
-      const pendingDoc: DocumentItem = {
-        id: uploaded.document_id,
-        filename: uploaded.filename,
-        status: uploaded.status,
-        size_bytes: file.size,
-        page_count: 1,
-        node_count: 0,
-        chunk_count: 0,
-        uploaded_at: new Date().toISOString(),
-        summary: null,
-      };
-      setDocuments((prev) => [pendingDoc, ...prev]);
-      setUploadSuccess(`Uploaded "${uploaded.filename}". Processing has started.`);
-      pollDocument(uploaded.document_id);
+      const results = await Promise.allSettled(validFiles.map((file) => api.uploadDocument(file)));
+      const accepted: DocumentItem[] = [];
+      const failures: string[] = [];
+      results.forEach((result, index) => {
+        const file = validFiles[index];
+        if (!file) return;
+        if (result.status === 'fulfilled') {
+          const uploaded = result.value;
+          accepted.push({
+            id: uploaded.document_id,
+            filename: uploaded.filename,
+            status: uploaded.status,
+            size_bytes: file.size,
+            page_count: 1,
+            node_count: 0,
+            chunk_count: 0,
+            uploaded_at: new Date().toISOString(),
+            summary: null,
+          });
+        } else {
+          failures.push(
+            result.reason instanceof AppApiError
+              ? result.reason.message
+              : `Upload failed for "${file.name}".`
+          );
+        }
+      });
+      setDocuments((prev) => [...accepted, ...prev]);
+      if (accepted.length > 0) {
+        setUploadSuccess(
+          accepted.length === 1
+            ? `Uploaded "${accepted[0]?.filename ?? 'document'}". Processing has started.`
+            : `Uploaded ${accepted.length} documents. Processing has started.`
+        );
+        for (const doc of accepted) pollDocument(doc.id);
+      }
+      if (failures.length > 0) {
+        setUploadError(failures.join(' '));
+      }
     } catch (err) {
       setUploadError(
         err instanceof AppApiError
@@ -173,16 +215,38 @@ export function DocumentsPage() {
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(false);
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void handleFile(file);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void handleFiles(files);
     }
   };
 
   const handleInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      void handleFile(file);
+    const files = Array.from(event.target.files ?? []);
+    if (files.length > 0) {
+      void handleFiles(files);
+    }
+  };
+
+  const handleRetry = async (doc: DocumentItem) => {
+    try {
+      const retried = await api.retryDocument(doc.id);
+      setDocuments((prev) =>
+        prev.map((item) =>
+          item.id === doc.id
+            ? { ...item, status: retried.status, error_message: null }
+            : item
+        )
+      );
+      setUploadSuccess(`Retrying "${doc.filename}". Processing has started.`);
+      pollDocument(doc.id);
+    } catch (err) {
+      notify(
+        err instanceof AppApiError
+          ? err.message
+          : 'Action needed: retry failed. Try again.',
+        'action'
+      );
     }
   };
 
@@ -271,6 +335,7 @@ export function DocumentsPage() {
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept={ACCEPT_ATTRIBUTE}
               onChange={handleInputChange}
               className="sr-only"
@@ -386,8 +451,10 @@ export function DocumentsPage() {
                           <dd className="font-mono-num inline">{formatBytes(doc.size_bytes)}</dd>
                         </div>
                         <div>
-                          <dt className="inline">Pages: </dt>
-                          <dd className="font-mono-num inline">{doc.page_count}</dd>
+                          <dt className="inline">Location: </dt>
+                          <dd className="font-mono-num inline">
+                            {doc.page_count > 0 ? `${doc.page_count} pages` : doc.slide_count ? `${doc.slide_count} slides` : 'not available'}
+                          </dd>
                         </div>
                         <div>
                           <dt className="inline">Concepts: </dt>
@@ -401,7 +468,7 @@ export function DocumentsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:justify-end">
-                      {doc.status === 'ready' ? (
+                      {doc.status === 'completed' || doc.status === 'ready' ? (
                         <>
                           <Link
                             to={`/graph?document_id=${encodeURIComponent(doc.id)}`}
@@ -413,6 +480,12 @@ export function DocumentsPage() {
                             Related
                           </Button>
                         </>
+                      ) : null}
+                      {doc.status === 'failed' || doc.status === 'queued'
+                        || doc.status === 'completed' || doc.status === 'ready' ? (
+                        <Button variant="outline" size="sm" onClick={() => handleRetry(doc)}>
+                          {doc.status === 'failed' || doc.status === 'queued' ? 'Retry' : 'Rebuild graph'}
+                        </Button>
                       ) : null}
                       <Button
                         variant="ghost"

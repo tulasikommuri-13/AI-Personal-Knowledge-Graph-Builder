@@ -7,6 +7,7 @@ import type { ChatSource } from '../api/types';
 export type SendQuestionParams = {
   question: string;
   documentIds: string[];
+  nodeIds?: string[];
   contextPrefix?: string;
 };
 
@@ -52,7 +53,7 @@ export function useChatConversation() {
   }, []);
 
   const sendQuestion = useCallback(
-    async ({ question, documentIds, contextPrefix }: SendQuestionParams): Promise<boolean> => {
+    async ({ question, documentIds, nodeIds, contextPrefix }: SendQuestionParams): Promise<boolean> => {
       const trimmed = question.trim();
       if (!trimmed) return false;
 
@@ -67,13 +68,16 @@ export function useChatConversation() {
       };
       setMessages((prev) => [...prev, optimisticUserMsg]);
 
-      const payloadQuestion = contextPrefix ? `${contextPrefix}\n${trimmed}` : trimmed;
+      const payloadQuestion = contextPrefix && !nodeIds?.length
+        ? `${contextPrefix}\n${trimmed}`
+        : trimmed;
 
       try {
         const res = await api.chat({
           question: payloadQuestion,
           session_id: activeSessionId,
           document_ids: documentIds,
+          node_ids: nodeIds ?? [],
         });
 
         const assistantMsg: ChatMessage = {

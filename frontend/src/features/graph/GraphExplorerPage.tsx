@@ -30,6 +30,7 @@ import { DocumentUploadPanel } from './components/DocumentUploadPanel';
 import { IntegratedChatPanel } from './components/IntegratedChatPanel';
 import { KnowledgeGraphCanvas } from './components/KnowledgeGraphCanvas';
 import { NodeDetailsPanel } from './components/NodeDetailsPanel';
+import { GraphLearningPanel } from './components/GraphLearningPanel';
 import type { GraphViewMode } from './components/GraphToolbar';
 
 export function GraphExplorerPage() {
@@ -57,9 +58,20 @@ export function GraphExplorerPage() {
   const [connections, setConnections] = useState<CrossDocumentConnection[]>([]);
   const [topics, setTopics] = useState<TopicItem[]>([]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>(initialDocFilter ? [initialDocFilter] : []);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set([ROOT_NODE_ID]));
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(
+    () => new Set([ROOT_NODE_ID, ...(initialDocFilter ? [`doc:${initialDocFilter}`] : [])])
+  );
+  const [showAllEntities, setShowAllEntities] = useState(false);
+  const [conceptSearch, setConceptSearch] = useState('');
+  const [searchHighlightIds, setSearchHighlightIds] = useState<Set<string>>(new Set());
+  const [connectionHighlightIds, setConnectionHighlightIds] = useState<Set<string>>(new Set());
+  const [connectionHighlightEdgeIds, setConnectionHighlightEdgeIds] = useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = useState<GraphViewMode>('embedded');
   const [generating, setGenerating] = useState(false);
+  const [graphSummary, setGraphSummary] = useState<string | null>(null);
+  const [summarySources, setSummarySources] = useState<{ document_id: string; filename: string }[]>([]);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
 
   const [docFilter, setDocFilter] = useState(initialDocFilter);
   const [topicFilter, setTopicFilter] = useState(initialTopicFilter);
@@ -114,11 +126,11 @@ export function GraphExplorerPage() {
   const [edgeFormError, setEdgeFormError] = useState<string | null>(null);
   const [savingEdge, setSavingEdge] = useState(false);
 
-  const loadGraph = useCallback(async () => {
+  const loadGraph = useCallback(async (documentIdsOverride?: string[]): Promise<boolean> => {
     setLoading(true);
     setError(null);
     try {
-      const documentIds = selectedDocIds.length > 0 ? selectedDocIds : docFilter ? [docFilter] : [];
+      const documentIds = documentIdsOverride ?? (selectedDocIds.length > 0 ? selectedDocIds : docFilter ? [docFilter] : []);
       const graphQueries = documentIds.length > 0
         ? documentIds.map((documentId) => api.getGraph({
             topic_id: topicFilter || undefined,
@@ -147,12 +159,14 @@ export function GraphExplorerPage() {
       setDocuments(docsRes.documents);
       setConnections(connRes.connections);
       setTopics(topicsRes.topics);
+      return true;
     } catch (err) {
       setError(
         err instanceof AppApiError
           ? err.message
           : 'Action needed: could not load your knowledge graph. Try again.'
       );
+      return false;
     } finally {
       setLoading(false);
     }
@@ -183,9 +197,36 @@ export function GraphExplorerPage() {
   }, []);
 
   const hierarchy = useMemo(
-    () => buildVisibleMindMap({ documents, selectedDocIds, topics, entities: graphNodes, edges: graphEdges, expandedIds }),
-    [documents, selectedDocIds, topics, graphNodes, graphEdges, expandedIds]
+    () => buildVisibleMindMap({
+      documents,
+      selectedDocIds,
+      topics,
+      entities: graphNodes,
+      edges: graphEdges,
+      expandedIds,
+      showAllEntities,
+    }),
+    [documents, selectedDocIds, topics, graphNodes, graphEdges, expandedIds, showAllEntities]
   );
+  const combinedHighlightedIds = useMemo(
+    () =>
+      new Set([
+        ...highlightedIds,
+        ...searchHighlightIds,
+        ...connectionHighlightIds,
+      ]),
+    [highlightedIds, searchHighlightIds, connectionHighlightIds]
+  );
+  const searchMatches = useMemo(() => {
+    const query = conceptSearch.trim().toLowerCase();
+    if (!query) return [];
+    return graphNodes
+      .filter((node) =>
+        node.label.toLowerCase().includes(query)
+        || node.aliases?.some((alias) => alias.toLowerCase().includes(query))
+      )
+      .slice(0, 8);
+  }, [conceptSearch, graphNodes]);
   const selectedHierarchyNode = hierarchy.nodes.find((node) => node.id === selectedNodeId) ?? null;
   const availableTypes = useMemo(
     () => Array.from(new Set(graphNodes.map((n) => n.type))).sort(),
@@ -210,22 +251,63 @@ export function GraphExplorerPage() {
   };
   const expandAll = () => setExpandedIds(new Set(hierarchy.allExpandableIds));
   const collapseAll = () => setExpandedIds(new Set());
-  const resetLayout = () => setExpandedIds(new Set([ROOT_NODE_ID]));
+  const resetLayout = () =>
+    setExpandedIds(new Set([
+      ROOT_NODE_ID,
+      ...selectedDocIds.map((id) => `doc:${id}`),
+    ]));
   const updateDocuments = async () => {
     const result = await api.listDocuments();
     setDocuments(result.documents);
     return result.documents;
   };
+  const selectDocuments = (ids: string[]) => {
+    setSelectedDocIds(ids);
+    setExpandedIds(new Set([ROOT_NODE_ID, ...ids.map((id) => `doc:${id}`)]));
+    setGraphSummary(null);
+    setSummarySources([]);
+    setSummaryError(null);
+  };
   const generateGraphForDocuments = async (ids: string[]) => {
     setGenerating(true);
     setSelectedDocIds(ids);
+    setExpandedIds(new Set([ROOT_NODE_ID, ...ids.map((id) => `doc:${id}`)]));
     setDocFilter('');
     setCenterNodeId('');
+    setGraphSummary(null);
+    setSummarySources([]);
+    setSummaryError(null);
+    setSummaryLoading(true);
     try {
-      await loadGraph();
+      const loaded = await loadGraph(ids);
       setExpandedIds(new Set([ROOT_NODE_ID]));
+      if (loaded) {
+        try {
+          const result = await api.generateGraphSummary(ids);
+          setGraphSummary(result.summary);
+          setSummarySources(result.sources);
+        } catch (err) {
+          setSummaryError(err instanceof AppApiError ? err.message : 'Could not generate graph notes from these documents.');
+        }
+      }
     } finally {
       setGenerating(false);
+      setSummaryLoading(false);
+    }
+  };
+
+  const generateGraphSummary = async () => {
+    if (!selectedDocIds.length || summaryLoading) return;
+    setSummaryLoading(true);
+    setSummaryError(null);
+    try {
+      const result = await api.generateGraphSummary(selectedDocIds);
+      setGraphSummary(result.summary);
+      setSummarySources(result.sources);
+    } catch (err) {
+      setSummaryError(err instanceof AppApiError ? err.message : 'Could not generate graph notes from these documents.');
+    } finally {
+      setSummaryLoading(false);
     }
   };
   const openCreateNode = () => {
@@ -323,7 +405,7 @@ export function GraphExplorerPage() {
     setEdgeSource(edge.source);
     setEdgeTarget(edge.target);
     setEdgeType(edge.type);
-    setEdgeConfidence(String(edge.confidence));
+    setEdgeConfidence(String(edge.confidence ?? 0.9));
     setEdgeFormError(null);
     setEdgeDialogMode('edit');
   };
@@ -410,15 +492,16 @@ export function GraphExplorerPage() {
     return sendGraphQuestion({
       question: trimmedQuestion,
       documentIds: scopedDocs,
+      nodeIds: contextNode ? [contextNode.id] : [],
       contextPrefix,
     });
   };
 
-  const handleExplainNode = async () => {
+  const handleExplainNode = async (depth: 'brief' | 'deep' = 'brief') => {
     if (!nodeDetail) return;
     setExplaining(true);
     try {
-      const res = await api.explainNode(nodeDetail.id);
+      const res = await api.explainNode(nodeDetail.id, depth);
       setExplanation(res);
     } catch (err) {
       notify(
@@ -428,6 +511,24 @@ export function GraphExplorerPage() {
     } finally {
       setExplaining(false);
     }
+  };
+
+  const handleShowConnections = () => {
+    if (!nodeDetail) return;
+    const neighborIds = nodeDetail.neighbors?.map((item) => item.node.id) ?? [];
+    const edgeIds = nodeDetail.neighbors?.map((item) => item.edge_id) ?? [];
+    setConnectionHighlightIds(new Set([nodeDetail.id, ...neighborIds]));
+    setConnectionHighlightEdgeIds(new Set(edgeIds));
+    setStatusMessage(`Showing ${neighborIds.length} direct connection(s) for ${nodeDetail.label}.`);
+  };
+
+  const handleSearchSelect = (node: GraphNode) => {
+    setShowAllEntities(true);
+    setConceptSearch('');
+    setSearchHighlightIds(new Set([node.id]));
+    setSelectedNodeId(node.id);
+    setUseSelectedNodeContext(true);
+    void loadNodeDetail(node.id);
   };
 
   const graphChatPanel = (
@@ -499,7 +600,7 @@ export function GraphExplorerPage() {
       {/* Controls toolbar aligned on the left edge */}
       <Card className="p-4">
         <div className="flex min-w-0 flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2 lg:max-w-xl">
+          <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2 lg:max-w-3xl lg:grid-cols-3">
             <SelectField
               id="graph-doc-filter"
               label="Filter by document"
@@ -507,6 +608,10 @@ export function GraphExplorerPage() {
               onChange={(event) => {
                 setDocFilter(event.target.value);
                 setSelectedDocIds(event.target.value ? [event.target.value] : []);
+                setExpandedIds(new Set([
+                  ROOT_NODE_ID,
+                  ...(event.target.value ? [`doc:${event.target.value}`] : []),
+                ]));
                 setCenterNodeId('');
               }}
             >
@@ -517,6 +622,31 @@ export function GraphExplorerPage() {
                 </option>
               ))}
             </SelectField>
+
+            <div className="relative">
+              <TextField
+                id="graph-concept-search"
+                label="Search concepts"
+                value={conceptSearch}
+                onChange={(event) => setConceptSearch(event.target.value)}
+                placeholder="Find a concept…"
+              />
+              {searchMatches.length > 0 ? (
+                <div className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-control border border-blue-200 bg-white p-1 shadow-lift">
+                  {searchMatches.map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      onClick={() => handleSearchSelect(node)}
+                      className="flex w-full items-center justify-between gap-2 rounded-control px-3 py-2 text-left text-[14px] text-blue-900 hover:bg-blue-50"
+                    >
+                      <span className="font-semibold">{node.label}</span>
+                      <span className="text-[12px] text-blue-700">{node.type}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
 
             <SelectField
               id="graph-type-filter"
@@ -534,6 +664,13 @@ export function GraphExplorerPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowAllEntities((prev) => !prev)}
+            >
+              {showAllEntities ? 'Show top concepts' : 'Expand graph'}
+            </Button>
             {centerNodeId ? (
               <Button variant="outline" size="sm" onClick={() => setCenterNodeId('')}>
                 Reset focus
@@ -607,11 +744,19 @@ export function GraphExplorerPage() {
       <DocumentUploadPanel
         documents={documents}
         selectedDocIds={selectedDocIds}
-        onToggleDoc={(id) => setSelectedDocIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
-        onSelectAll={setSelectedDocIds}
+        onToggleDoc={(id) => selectDocuments(selectedDocIds.includes(id) ? selectedDocIds.filter((item) => item !== id) : [...selectedDocIds, id])}
+        onSelectAll={selectDocuments}
         onDocumentsUpdated={updateDocuments}
         onGenerateGraph={generateGraphForDocuments}
         generating={generating}
+      />
+      <GraphLearningPanel
+        documentIds={selectedDocIds}
+        summary={graphSummary}
+        summarySources={summarySources}
+        summaryLoading={summaryLoading}
+        summaryError={summaryError}
+        onGenerateSummary={() => void generateGraphSummary()}
       />
       {/* Main Graph + Integrated AI Chat & Inspector panel */}
       {loading ? (
@@ -625,13 +770,14 @@ export function GraphExplorerPage() {
           action={<Button onClick={openCreateNode}>Add node</Button>}
         />
       ) : (
-        <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(300px,3fr)]">
+        <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(320px,3fr)]">
           <div className="flex min-w-0 flex-col gap-5">
             <KnowledgeGraphCanvas
               hierarchyNodes={hierarchy.nodes}
               hierarchyEdges={hierarchy.edges}
               selectedNodeId={selectedNodeId}
-              highlightedIds={highlightedIds}
+              highlightedIds={combinedHighlightedIds}
+              highlightedEdgeIds={connectionHighlightEdgeIds}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
               onNodeClick={handleHierarchyNodeClick}
@@ -642,6 +788,8 @@ export function GraphExplorerPage() {
               onToggleChat={() => setChatPanelOpen((open) => !open)}
               fullscreenChatSlot={graphChatPanel}
             />
+          </div>
+          <div className="flex min-h-0 flex-col gap-5 lg:sticky lg:top-6">
             <NodeDetailsPanel
               selectedHierarchyNode={selectedHierarchyNode}
               nodeDetail={nodeDetail}
@@ -655,23 +803,24 @@ export function GraphExplorerPage() {
               totalEdges={hierarchy.edges.length}
               onRetryDetail={(id) => void loadNodeDetail(id)}
               onToggleExpand={toggleExpanded}
-              onExplain={() => void handleExplainNode()}
+              onExplain={() => void handleExplainNode('brief')}
+              onExplainFurther={() => void handleExplainNode('deep')}
+              onShowConnections={handleShowConnections}
               onEditNode={openEditNode}
               onRequestDeleteNode={() => setConfirmDeleteNodeOpen(true)}
               onSelectNeighbor={(id) => void loadNodeDetail(id)}
               onEditEdge={openEditEdge}
               onRequestDeleteEdge={(id, label) => setDeleteEdgeTarget({ id, label })}
+              onClose={() => setSelectedNodeId(null)}
             />
+            {viewMode !== 'fullscreen' ? (
+              chatPanelOpen ? graphChatPanel : (
+                <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setChatPanelOpen(true)}>
+                  Show AI Chat
+                </Button>
+              )
+            ) : null}
           </div>
-          {viewMode !== 'fullscreen' ? (
-            chatPanelOpen ? (
-              <div className="min-h-0 lg:sticky lg:top-6">{graphChatPanel}</div>
-            ) : (
-              <Button variant="outline" size="sm" className="justify-self-end" onClick={() => setChatPanelOpen(true)}>
-                Show AI Chat
-              </Button>
-            )
-          ) : null}
         </div>
       )}
       {/* Delete node confirmation dialog */}

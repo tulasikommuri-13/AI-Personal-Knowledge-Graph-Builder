@@ -1,6 +1,5 @@
-// ASSUMED
-// These response and request types are not yet published in a backend /openapi.json.
-// Replace or regenerate them once the backend OpenAPI schema is available.
+// Frontend-facing API types. `endpoints.ts` normalizes the backend's stored-record
+// representation into these UI response shapes.
 
 import type { ChatSource, DocStatus, GraphEdge, GraphNode } from './types';
 
@@ -42,6 +41,7 @@ export type DocumentItem = {
   status: DocStatus;
   size_bytes: number;
   page_count: number;
+  slide_count?: number;
   node_count: number;
   chunk_count: number;
   uploaded_at: string;
@@ -58,7 +58,8 @@ export type ChunkResponse = {
   chunk_id: string;
   document_id: string;
   filename: string;
-  page: number;
+  page?: number;
+  slide?: number;
   text: string;
 };
 
@@ -84,13 +85,15 @@ export type GraphNodeDetail = GraphNode & {
     edge_id: string;
     direction: 'in' | 'out';
     relation: string;
-    confidence: number;
+    confidence?: number;
+    evidence?: { chunk_id?: string; page?: number; slide?: number; passage?: string }[];
     node: GraphNode;
   }[];
   mentions?: {
     document_id: string;
     filename: string;
-    page: number;
+    page?: number;
+    slide?: number;
     chunk_id: string;
     passage: string;
   }[];
@@ -199,9 +202,10 @@ export type SearchResult = {
   chunk_id: string;
   document_id: string;
   filename: string;
-  page: number;
+  page?: number;
+  slide?: number;
   passage: string;
-  score: number;
+  score?: number;
   highlights: string[];
 };
 

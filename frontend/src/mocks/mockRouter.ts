@@ -163,6 +163,44 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
     return jsonResponse({ documents: state.documents });
   }
 
+  if (method === 'POST' && path === '/graph/summary') {
+    if (!hasAuth(request)) return apiError(401, 'UNAUTHORIZED', 'Sign in to continue.');
+    const body = await request.json() as { document_ids?: string[] };
+    const selected = state.documents.filter((doc) => body.document_ids?.includes(doc.id));
+    if (!selected.length) return apiError(422, 'VALIDATION_ERROR', 'Select a document first.');
+    const visibleIds = new Set(selected.map((doc) => doc.id));
+    const concepts = state.nodes.filter((node) => node.document_ids.some((id) => visibleIds.has(id)));
+    const conceptNames = concepts.map((node) => node.label);
+    const edges = state.edges.filter((edge) => concepts.some((node) => node.id === edge.source)
+      && concepts.some((node) => node.id === edge.target));
+    const relationships = edges.slice(0, 6).map((edge) => {
+      const from = concepts.find((node) => node.id === edge.source)?.label ?? 'Concept';
+      const to = concepts.find((node) => node.id === edge.target)?.label ?? 'Concept';
+      return `${from} ${edge.type.replaceAll('_', ' ')} ${to}`;
+    });
+    const summary = `Demo graph notes for ${selected.map((doc) => doc.filename).join(', ')}. Extracted concepts in this preview include ${conceptNames.slice(0, 8).join(', ') || 'no concepts yet'}.${relationships.length ? ` Recorded connections include ${relationships.join('; ')}.` : ''} This is seeded demo content, not an extraction from your uploaded files.`;
+    return jsonResponse({ document_ids: selected.map((doc) => doc.id), summary,
+      sources: selected.map((doc) => ({ document_id: doc.id, filename: doc.filename })) });
+  }
+
+  if (method === 'POST' && path === '/graph/quiz') {
+    if (!hasAuth(request)) return apiError(401, 'UNAUTHORIZED', 'Sign in to continue.');
+    const body = await request.json() as { document_ids?: string[]; num_questions?: number };
+    const selected = state.documents.filter((doc) => body.document_ids?.includes(doc.id));
+    if (!selected.length) return apiError(422, 'VALIDATION_ERROR', 'Select a document first.');
+    const source = state.chunks.find((chunk) => selected.some((doc) => doc.id === chunk.document_id));
+    if (!source) return jsonResponse({ document_ids: selected.map((doc) => doc.id), questions: [] });
+    const count = Math.max(1, Math.min(body.num_questions ?? 5, 20));
+    return jsonResponse({ document_ids: selected.map((doc) => doc.id), questions: Array.from({ length: count }, (_, index) => ({
+      question: `Demo question ${index + 1}: which topic appears in the selected source material?`,
+      options: ['Knowledge graph concepts', 'An unrelated topic', 'No source topic', 'None of the above'],
+      correct_answer: 'Knowledge graph concepts',
+      explanation: 'This sample answer is provided by seeded demo data and is not generated from an uploaded file.',
+      source_id: source.chunk_id,
+      page: source.page ?? null,
+    })) });
+  }
+
   if (method === 'POST' && path === '/upload') {
     await wait(200);
     if (!hasAuth(request)) {
@@ -278,7 +316,7 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
     const docId = url.searchParams.get('document_id');
     const docIdsParam = url.searchParams.get('document_ids');
     const topicId = url.searchParams.get('topic_id');
-    const type = url.searchParams.get('type');
+    const type = url.searchParams.get('entity_type') ?? url.searchParams.get('type');
     const center = url.searchParams.get('center');
     const limit = Number(url.searchParams.get('limit') || '200');
 
@@ -335,20 +373,25 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
     if (!hasAuth(request)) {
       return apiError(401, 'UNAUTHORIZED', 'Action needed: sign in again to continue.');
     }
-    const body = (await request.json()) as CreateNodeRequest;
-    if (!body.label?.trim() || !body.type?.trim()) {
+    const body = (await request.json()) as CreateNodeRequest & {
+      name?: string;
+      properties?: { description?: string };
+    };
+    const label = body.label ?? body.name ?? '';
+    const description = body.description ?? body.properties?.description;
+    if (!label.trim() || !body.type?.trim()) {
       return apiError(422, 'VALIDATION_ERROR', 'Provide both a concept label and a type.');
     }
     const node: GraphNode = {
       id: `n-${Date.now()}`,
-      label: body.label.trim(),
+      label: label.trim(),
       type: body.type.trim(),
       document_ids: body.document_ids ?? [],
       manual: true,
     };
     state.nodes = [...state.nodes, node];
-    if (body.description?.trim()) {
-      state.nodeDescriptions[node.id] = body.description.trim();
+    if (description?.trim()) {
+      state.nodeDescriptions[node.id] = description.trim();
     }
     return jsonResponse(node, 201);
   }
@@ -464,12 +507,14 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
     }
   }
 
-  if (method === 'POST' && path === '/graph/edges') {
+  if (method === 'POST' && (path === '/graph/edges' || path === '/graph/relationships')) {
     await wait(140);
     if (!hasAuth(request)) {
       return apiError(401, 'UNAUTHORIZED', 'Action needed: sign in again to continue.');
     }
-    const body = (await request.json()) as CreateEdgeRequest;
+    const body = (await request.json()) as CreateEdgeRequest & {
+      properties?: { confidence?: number };
+    };
     if (!body.source || !body.target || !body.type?.trim()) {
       return apiError(422, 'VALIDATION_ERROR', 'Choose source, target, and relationship label.');
     }
@@ -481,13 +526,13 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
       source: body.source,
       target: body.target,
       type: body.type.trim(),
-      confidence: body.confidence ?? 0.9,
+      confidence: body.confidence ?? body.properties?.confidence ?? 0.9,
     };
     state.edges = [...state.edges, edge];
     return jsonResponse(edge, 201);
   }
 
-  const edgeMatch = path.match(/^\/graph\/edges\/([^/]+)$/);
+  const edgeMatch = path.match(/^\/graph\/(?:edges|relationships)\/([^/]+)$/);
   if (edgeMatch) {
     const id = decodeParam(edgeMatch[1]);
     if (method === 'PATCH') {
@@ -499,9 +544,12 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
       if (!edge) {
         return apiError(404, 'NOT_FOUND', 'Relationship not found.');
       }
-      const body = (await request.json()) as UpdateEdgeRequest;
+      const body = (await request.json()) as UpdateEdgeRequest & {
+        properties?: { confidence?: number };
+      };
       if (body.type?.trim()) edge.type = body.type.trim();
-      if (typeof body.confidence === 'number') edge.confidence = body.confidence;
+      const confidence = body.confidence ?? body.properties?.confidence;
+      if (typeof confidence === 'number') edge.confidence = confidence;
       return jsonResponse(edge);
     }
     if (method === 'DELETE') {
@@ -763,7 +811,7 @@ export async function handleMockRequest(request: Request): Promise<Response | nu
   }
 
   // Export
-  if (method === 'GET' && path === '/export/graph') {
+  if (method === 'GET' && (path === '/export/graph' || path === '/graph/export')) {
     await wait(160);
     if (!hasAuth(request)) {
       return apiError(401, 'UNAUTHORIZED', 'Action needed: sign in again to continue.');

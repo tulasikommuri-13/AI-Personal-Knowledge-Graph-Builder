@@ -153,6 +153,9 @@ activemq-data/
 .env
 .envrc
 .venv
+backend/data/faiss/
+*.faiss
+*.faiss.tmp
 env/
 venv/
 ENV/
@@ -221,3 +224,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.env
+.env.*
+!.env.example
+backend/.pytest-temp/
+venv/
+__pycache__/
+*.pyc

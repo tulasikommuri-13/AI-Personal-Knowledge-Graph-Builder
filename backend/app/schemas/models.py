@@ -1,10 +1,25 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 from pydantic import BaseModel, Field
 
 class DocumentStatus(str, Enum):
-    queued='queued'; parsing='parsing'; extracting='extracting'; embedding='embedding'; graphing='graphing'; ready='ready'; failed='failed'
+    queued='queued'
+    processing='processing'
+    text_extraction='text_extraction'
+    chunking='chunking'
+    concept_extraction='concept_extraction'
+    relationship_extraction='relationship_extraction'
+    embedding_generation='embedding_generation'
+    neo4j_persistence='neo4j_persistence'
+    completed='completed'
+    failed='failed'
+    # Compatibility for documents created by earlier releases.
+    parsing='parsing'
+    extracting='extracting'
+    embedding='embedding'
+    graphing='graphing'
+    ready='ready'
 
 class Chunk(BaseModel):
     id: str | None = None
@@ -12,6 +27,9 @@ class Chunk(BaseModel):
     index: int = 0
     page: int | None = None
     slide: int | None = None
+    document_id: str | None = None
+    filename: str | None = None
+    score: float | None = None
 
 class Entity(BaseModel):
     name: str
@@ -65,9 +83,28 @@ class ChunkDetail(Chunk):
     document_id: str
 
 class VectorStore(Protocol):
+    def upsert(self, owner_id: str, document_id: str, chunks: list[Chunk],
+               embeddings: Sequence[Sequence[float]] | None = None) -> Any: ...
+    def search(self, owner_id: str, query_embedding: Sequence[float], top_k: int = 5,
+               document_ids: Sequence[str] | None = None) -> list[dict[str, Any]]: ...
     def delete(self, owner_id: str, document_id: str) -> Any: ...
 class GraphStore(Protocol):
+    def upsert_document(self, owner_id: str, document_id: str, chunks: list[Chunk],
+                        entities: list[Entity] | ExtractionResult) -> Any: ...
+    def subgraph(self, owner_id: str, filters: dict[str, Any] | None = None) -> dict[str, Any]: ...
     def delete_document(self, owner_id: str, document_id: str) -> Any: ...
+    def create_node(self, owner_id: str, name: str, entity_type: str = 'other',
+                    properties: dict[str, Any] | None = None) -> dict[str, Any]: ...
+    def update_node(self, owner_id: str, node_id: str,
+                    properties: dict[str, Any]) -> dict[str, Any] | None: ...
+    def create_relationship(self, owner_id: str, source_id: str, target_id: str,
+                            relation_type: str = 'related_to',
+                            properties: dict[str, Any] | None = None) -> dict[str, Any] | None: ...
+    def update_relationship(self, owner_id: str, edge_id: str,
+                            relation_type: str | None = None,
+                            properties: dict[str, Any] | None = None) -> dict[str, Any] | None: ...
+    def delete_relationship(self, owner_id: str, edge_id: str) -> bool: ...
+    def delete_node(self, owner_id: str, node_id: str) -> bool: ...
 class NLPServices(Protocol):
     def extract_relations(self, chunks: list[Chunk]) -> ExtractionResult: ...
     def embed(self, chunks: list[Chunk]) -> Any: ...

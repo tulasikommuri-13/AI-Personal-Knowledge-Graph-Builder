@@ -136,7 +136,7 @@ export function ChatPanel({
                       ].join(' ')}
                     >
                       <span className="font-mono-num">[{src.ref}]</span>
-                      <span>p.{src.page}</span>
+                      <span>{src.page ? `p.${src.page}` : src.slide ? `slide ${src.slide}` : src.filename}</span>
                     </button>
                   ))}
                 </div>

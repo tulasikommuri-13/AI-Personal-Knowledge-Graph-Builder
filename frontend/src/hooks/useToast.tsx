@@ -50,12 +50,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className={[
               'fade-group animate-message-enter pointer-events-auto flex items-start justify-between gap-3 rounded-control border px-4 py-3 text-[15px] shadow-lift',
               toast.tone === 'action'
-                ? 'border-red-200 bg-red-50 text-red-900'
-                : toast.tone === 'warning'
-                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                  : toast.tone === 'success'
-                    ? 'border-green-200 bg-green-50 text-green-900'
-                    : 'border-blue-200 bg-blue-25 text-blue-900',
+                ? 'border-blue-600 bg-blue-100 text-blue-900'
+                : toast.tone === 'warning' || toast.tone === 'success'
+                  ? 'border-blue-400 bg-blue-50 text-blue-900'
+                  : 'border-blue-200 bg-blue-25 text-blue-900',
             ].join(' ')}
           >
             <span className="min-w-0 font-medium leading-snug">{toast.message}</span>

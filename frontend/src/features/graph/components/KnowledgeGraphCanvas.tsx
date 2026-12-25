@@ -32,6 +32,7 @@ type KnowledgeGraphCanvasProps = {
   hierarchyEdges: HierarchyGraphEdge[];
   selectedNodeId: string | null;
   highlightedIds: Set<string>;
+  highlightedEdgeIds?: Set<string>;
   viewMode: GraphViewMode;
   onChangeViewMode: (mode: GraphViewMode) => void;
   onNodeClick: (node: HierarchyGraphNode) => void;
@@ -48,6 +49,7 @@ function InnerGraphCanvas({
   hierarchyEdges,
   selectedNodeId,
   highlightedIds,
+  highlightedEdgeIds = new Set(),
   viewMode,
   onChangeViewMode,
   onNodeClick,
@@ -107,6 +109,7 @@ function InnerGraphCanvas({
     () =>
       hierarchyEdges.map((he) => {
         const isRelation = he.kind === 'relation';
+        const isHighlighted = highlightedEdgeIds.has(he.id);
         return {
           id: he.id,
           source: he.source,
@@ -118,8 +121,10 @@ function InnerGraphCanvas({
             ? { type: MarkerType.ArrowClosed, color: 'hsl(218 62% 44%)' }
             : undefined,
           style: {
-            stroke: isRelation ? 'hsl(218 62% 44%)' : 'hsl(218 65% 74%)',
-            strokeWidth: isRelation ? 1.8 : 1.4,
+            stroke: isHighlighted
+              ? 'hsl(218 80% 35%)'
+              : isRelation ? 'hsl(218 62% 44%)' : 'hsl(218 65% 74%)',
+            strokeWidth: isHighlighted ? 3.2 : isRelation ? 1.8 : 1.4,
             strokeDasharray: isRelation ? undefined : '4 3',
           },
           labelStyle: {
@@ -129,7 +134,7 @@ function InnerGraphCanvas({
           },
         };
       }),
-    [hierarchyEdges]
+    [hierarchyEdges, highlightedEdgeIds]
   );
 
   const nodeLookup = useMemo(
@@ -157,7 +162,7 @@ function InnerGraphCanvas({
       void fitView({ padding: 0.18, duration: 260 });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [hierarchyNodes.length, viewMode, fitView]);
+  }, [hierarchyNodes.length, viewMode, viewportWidth, fitView]);
 
   const handleExportSvg = useCallback(() => {
     const xs = Array.from(positions.values()).map((p) => p.x);
