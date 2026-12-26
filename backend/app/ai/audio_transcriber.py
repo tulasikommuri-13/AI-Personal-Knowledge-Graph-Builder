@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from groq import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, Groq, RateLimitError
@@ -35,7 +36,7 @@ def transcribe_audio(audio_path: str) -> AudioTranscript:
     if path.stat().st_size > MAX_FILE_SIZE:
         raise ValueError("Audio file exceeds the 25 MB upload limit.")
 
-    api_key = get_settings().groq_api_key.strip()
+    api_key = os.getenv("GROQ_API_KEY", "").strip() or get_settings().groq_api_key.strip()
     if not api_key:
         raise AIUnavailableError("Audio transcription is unavailable because GROQ_API_KEY is not configured.")
 
@@ -69,3 +70,4 @@ def transcribe_audio(audio_path: str) -> AudioTranscript:
             start, end, text = segment.start, segment.end, segment.text
         segments.append(AudioSegment(start=start, end=end, text=text.strip()))
     return AudioTranscript(text=response.text.strip(), segments=segments)
+import os

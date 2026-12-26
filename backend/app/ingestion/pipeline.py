@@ -5,9 +5,8 @@ import logging
 import os
 import tempfile
 from datetime import datetime, timezone
-from bson import ObjectId
 
-from app.db.mongo import get_database, get_files
+from app.db.mongo import get_database, get_file_id, get_files
 from app.ingestion.entities import extract_entities
 from app.ingestion.grouping import persist_entity_candidates
 from app.ingestion.parser import parse_and_chunk
@@ -161,7 +160,7 @@ async def _run_ingestion(document_id: str, owner_id: str, attempt_id: str | None
         fd, path = tempfile.mkstemp(suffix=os.path.splitext(doc["filename"])[1])
         os.close(fd)
         try:
-            download = await get_files().open_download_stream(ObjectId(doc["file_id"]))
+            download = await get_files().open_download_stream(get_file_id(doc["file_id"]))
             data = await download.read()
             chunks = await asyncio.to_thread(
                 _parse_document, path, doc.get("mime", ""), data

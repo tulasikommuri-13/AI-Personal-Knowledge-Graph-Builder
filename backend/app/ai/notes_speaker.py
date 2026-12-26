@@ -1,3 +1,4 @@
+import os
 import tempfile
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def generate_notes_audio(notes: str, output_path: str | None = None) -> str:
     if not notes or not notes.strip():
         raise ValueError("Notes cannot be empty.")
     notes = _truncate_for_speech(notes.strip())
-    api_key = get_settings().groq_api_key.strip()
+    api_key = os.getenv("GROQ_API_KEY", "").strip() or get_settings().groq_api_key.strip()
     if not api_key:
         raise AIUnavailableError("Notes audio is unavailable because GROQ_API_KEY is not configured.")
 
@@ -38,7 +39,6 @@ def generate_notes_audio(notes: str, output_path: str | None = None) -> str:
         audio_path = Path(output_path)
     else:
         descriptor, path = tempfile.mkstemp(prefix="knovi-notes-", suffix=".wav")
-        import os
         os.close(descriptor)
         audio_path = Path(path)
     audio_path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,3 +67,4 @@ def generate_notes_audio(notes: str, output_path: str | None = None) -> str:
             ) from None
         raise AIProviderError("provider", "Groq speech generation failed.") from None
     return str(audio_path)
+import os

@@ -2,6 +2,8 @@
 import asyncio
 from copy import deepcopy
 from types import SimpleNamespace
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorGridFSBucket
 
 from app.db import mongo
 from app.ingestion.grouping import persist_entity_candidates, remove_document_provenance
@@ -53,6 +55,27 @@ class Database:
     def __init__(self):
         self.users = Collection(); self.documents = Collection(); self.chunks = Collection()
         self.topics = Collection(); self.duplicates = Collection()
+
+
+def test_mongo_connect_uses_motor_async_gridfs_bucket(monkeypatch):
+    monkeypatch.setattr(mongo, "client", None)
+    monkeypatch.setattr(mongo, "database", None)
+    monkeypatch.setattr(mongo, "files", None)
+    monkeypatch.setattr(
+        mongo,
+        "get_settings",
+        lambda: type("Settings", (), {
+            "mongodb_uri": "mongodb://localhost:27017",
+            "mongodb_db": "test",
+        })(),
+    )
+
+    async def connect_and_assert_bucket():
+        mongo.connect()
+        assert isinstance(mongo.get_files(), AsyncIOMotorGridFSBucket)
+        mongo.close()
+
+    asyncio.run(connect_and_assert_bucket())
 
 
 def test_mongo_initialize_pings_and_creates_owner_scoped_indexes(monkeypatch):

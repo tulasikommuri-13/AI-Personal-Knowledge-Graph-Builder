@@ -1,12 +1,12 @@
 import hashlib, logging, os
 from uuid import uuid4
 from datetime import datetime, timezone
-from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File
+from gridfs.errors import NoFile
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import get_current_user
-from app.db.mongo import get_database, get_files
+from app.db.mongo import get_database, get_file_id, get_files
 from app.schemas.models import UploadResponse
 from app.ingestion.pipeline import run_ingestion
 from app.ingestion.grouping import remove_document_provenance
@@ -76,12 +76,14 @@ async def delete_document(document_id:str,user=Depends(get_current_user)):
     # document so the owner can retry deletion and the operation is idempotent.
     await _call_optional(integrations.vector_store, 'delete', owner, document_id)
     await _call_optional(integrations.graph_store, 'delete_document', owner, document_id)
+    if doc.get('file_id'):
+        try:
+            await get_files().delete(get_file_id(doc['file_id']))
+        except NoFile:
+            log.info("GridFS file for document %s was already absent", document_id)
     await remove_document_provenance(db,owner,document_id)
     await db.chunks.delete_many({'document_id':document_id,'owner_id':owner})
     await db.documents.delete_one({'_id':document_id,'owner_id':owner})
-    if doc.get('file_id'):
-        try: await get_files().delete(ObjectId(doc['file_id']))
-        except Exception: pass
 async def _call(fn,*args):
     import inspect
     result=fn(*args)

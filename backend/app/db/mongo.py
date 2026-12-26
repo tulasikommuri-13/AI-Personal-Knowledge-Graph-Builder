@@ -1,6 +1,7 @@
 """MongoDB and GridFS lifecycle helpers."""
 import logging
 
+from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 
 from app.core.config import get_settings
@@ -85,3 +86,8 @@ def get_files():
     if files is None:
         raise AppError(503, "FILE_STORAGE_UNAVAILABLE", "Document file storage is not configured or unavailable.")
     return files
+
+
+def get_file_id(file_id: str) -> ObjectId:
+    """Convert the persisted string representation to a GridFS ObjectId."""
+    return ObjectId(file_id)
