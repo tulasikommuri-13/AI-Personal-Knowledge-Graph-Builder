@@ -12,6 +12,27 @@ from app.core.config import get_settings
 MAX_SPEECH_CHARS = 1000
 
 
+def normalize_speech_text(notes: str) -> str:
+    """Remove Markdown notation and turn visual structure into spoken pauses."""
+    import re
+
+    text = re.sub(r"```[^\n]*\n([\s\S]*?)```", r"\1 ", notes)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"<[^>]*>", " ", text)
+    text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "\n", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = re.sub(r"(?m)^\s*>\s?", "", text)
+    text = re.sub(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+", "", text)
+    text = re.sub(r"[`*_~]", "", text)
+    text = re.sub(r"[\u2010-\u2015-]+", " ", text)
+    text = re.sub(r"[•◦▪●◆▶]", " ", text)
+    text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", "", text)
+    text = re.sub(r"\n{2,}", ". ", text).replace("\n", ", ")
+    text = re.sub(r"\s+([,.;!?])", r"\1", text)
+    text = re.sub(r"([,;:])(?=\S)", r"\1 ", text)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def _truncate_for_speech(notes: str) -> str:
     if len(notes) <= MAX_SPEECH_CHARS:
         return notes
@@ -30,7 +51,10 @@ def _truncate_for_speech(notes: str) -> str:
 def generate_notes_audio(notes: str, output_path: str | None = None) -> str:
     if not notes or not notes.strip():
         raise ValueError("Notes cannot be empty.")
-    notes = _truncate_for_speech(notes.strip())
+    notes = normalize_speech_text(notes)
+    if not notes:
+        raise ValueError("Notes cannot be empty after formatting is removed.")
+    notes = _truncate_for_speech(notes)
     api_key = os.getenv("GROQ_API_KEY", "").strip() or get_settings().groq_api_key.strip()
     if not api_key:
         raise AIUnavailableError("Notes audio is unavailable because GROQ_API_KEY is not configured.")

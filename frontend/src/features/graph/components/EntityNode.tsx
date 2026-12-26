@@ -22,6 +22,7 @@ export function EntityNode({ data }: NodeProps<Node<MindMapNodeData>>) {
 
   return (
     <div
+      title={`${data.label} · ${data.subtitle}`}
       className={[
         'animate-node-enter max-w-[210px] rounded-card border px-3.5 py-2.5 text-left transition-[transform,box-shadow,border-color] duration-200 ease-out',
         data.highlighted
@@ -52,7 +53,7 @@ export function EntityNode({ data }: NodeProps<Node<MindMapNodeData>>) {
           </span>
         ) : null}
       </div>
-      <p className="mt-1 text-[14px] font-semibold leading-snug text-blue-900">{data.label}</p>
+      <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-snug text-blue-900">{data.label}</p>
       {isCrossDoc ? (
         <p className="mt-1 text-[11px] font-medium text-blue-600">
           Linked in {data.documentCount} docs

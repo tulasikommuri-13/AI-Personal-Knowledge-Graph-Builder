@@ -7,6 +7,7 @@ import type { ChatSource } from '../../api/types';
 import { Button } from '../ui/Button';
 import { CardSkeleton, EmptyState, StatusBadge } from '../ui/Feedback';
 import { TextAreaField } from '../ui/Field';
+import { MarkdownMessage } from './MarkdownMessage';
 
 type ChatPanelProps = {
   messages: ChatMessage[];
@@ -111,14 +112,13 @@ export function ChatPanel({
                 ) : null}
               </div>
 
-              <p
-                className={[
-                  'whitespace-pre-wrap leading-relaxed text-blue-900',
-                  compact ? 'text-[14px]' : 'text-[16px]',
-                ].join(' ')}
-              >
-                {msg.content}
-              </p>
+              {msg.role === 'assistant' ? (
+                <div className={compact ? 'text-[14px]' : 'text-[16px]'}>
+                  <MarkdownMessage content={msg.content} sources={msg.sources ?? []} onSelectSource={onSelectSource} />
+                </div>
+              ) : (
+                <p className="whitespace-pre-wrap leading-relaxed text-blue-900">{msg.content}</p>
+              )}
 
               {msg.sources && msg.sources.length > 0 ? (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -135,8 +135,8 @@ export function ChatPanel({
                           : 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100',
                       ].join(' ')}
                     >
-                      <span className="font-mono-num">[{src.ref}]</span>
-                      <span>{src.page ? `p.${src.page}` : src.slide ? `slide ${src.slide}` : src.filename}</span>
+                      <span>{src.filename}</span>
+                      {src.page ? <span className="font-mono-num">p.{src.page}</span> : src.slide ? <span className="font-mono-num">slide {src.slide}</span> : null}
                     </button>
                   ))}
                 </div>
@@ -146,7 +146,8 @@ export function ChatPanel({
         )}
 
         {sending ? (
-          <div aria-busy="true" aria-label="Generating cited answer" className="animate-message-enter">
+          <div role="status" aria-live="polite" aria-busy="true" aria-label="Generating cited answer" className="animate-message-enter">
+            <p className="mb-2 text-sm font-medium text-blue-700">Searching your sources and preparing a cited answer…</p>
             <CardSkeleton lines={compact ? 2 : 3} />
           </div>
         ) : null}

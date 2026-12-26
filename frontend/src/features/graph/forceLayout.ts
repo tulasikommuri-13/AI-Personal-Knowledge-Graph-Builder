@@ -32,15 +32,15 @@ export function computeForceLayout(
       'link',
       forceLink<LayoutNode, LayoutLink>(simLinks)
         .id((d) => d.id)
-        .distance(190)
-        .strength(0.55)
+        .distance(270)
+        .strength(0.7)
     )
-    .force('charge', forceManyBody().strength(-520))
+    .force('charge', forceManyBody().strength(-780))
     .force('center', forceCenter(0, 0))
-    .force('collide', forceCollide(96))
+    .force('collide', forceCollide(138).iterations(3))
     .stop();
 
-  for (let i = 0; i < 160; i += 1) {
+  for (let i = 0; i < 240; i += 1) {
     simulation.tick();
   }
 

@@ -8,6 +8,15 @@ import pytest
 from app.ai import notes_speaker
 
 
+def test_normalize_speech_text_removes_markdown_and_symbol_noise():
+    spoken = notes_speaker.normalize_speech_text(
+        "## Key points\n- **First** item\n- `second-item`\n\n---\nDone 🎧"
+    )
+
+    assert spoken == "Key points, First item, second item. Done"
+    assert all(symbol not in spoken for symbol in ("#", "*", "`", "-", "🎧"))
+
+
 def test_generate_notes_audio_success(tmp_path, monkeypatch):
 
     mock_response = MagicMock()

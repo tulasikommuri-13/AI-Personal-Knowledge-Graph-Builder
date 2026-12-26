@@ -63,6 +63,7 @@ function InnerGraphCanvas({
   const { zoomIn, zoomOut, fitView, setCenter } = useReactFlow();
   const { notify } = useToast();
   const containerRef = useRef<HTMLDivElement>(null);
+  const fullscreenRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(960);
 
   useEffect(() => {
@@ -76,6 +77,51 @@ function InnerGraphCanvas({
     return () => obs.disconnect();
   }, []);
 
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement && viewMode === 'fullscreen') {
+        onChangeViewMode('embedded');
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, [onChangeViewMode, viewMode]);
+
+  useEffect(() => {
+    if (viewMode !== 'fullscreen') return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.fullscreenElement) return;
+      onChangeViewMode('embedded');
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onChangeViewMode, viewMode]);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (viewMode === 'fullscreen') {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // The fixed overlay remains available when native fullscreen is blocked.
+        }
+      }
+      onChangeViewMode('embedded');
+      return;
+    }
+
+    onChangeViewMode('fullscreen');
+    window.requestAnimationFrame(async () => {
+      const element = fullscreenRef.current;
+      if (!element?.requestFullscreen) return;
+      try {
+        await element.requestFullscreen();
+      } catch {
+        // CSS fixed-overlay mode is the supported fallback.
+      }
+    });
+  }, [onChangeViewMode, viewMode]);
+
   const positions = useMemo(
     () => computeMindMapLayout(hierarchyNodes, hierarchyEdges, viewportWidth),
     [hierarchyNodes, hierarchyEdges, viewportWidth]
@@ -88,6 +134,7 @@ function InnerGraphCanvas({
         return {
           id: hn.id,
           type: hn.kind,
+          zIndex: 2,
           position: pos,
           data: {
             label: hn.label,
@@ -114,8 +161,9 @@ function InnerGraphCanvas({
           id: he.id,
           source: he.source,
           target: he.target,
-          label: he.label,
+          label: isHighlighted ? he.label : undefined,
           type: 'smoothstep',
+          zIndex: 0,
           animated: isRelation,
           markerEnd: isRelation
             ? { type: MarkerType.ArrowClosed, color: 'hsl(218 62% 44%)' }
@@ -127,6 +175,9 @@ function InnerGraphCanvas({
             strokeWidth: isHighlighted ? 3.2 : isRelation ? 1.8 : 1.4,
             strokeDasharray: isRelation ? undefined : '4 3',
           },
+          labelBgStyle: { fill: 'hsl(218 100% 99%)', fillOpacity: 0.96 },
+          labelBgPadding: [5, 3],
+          labelBgBorderRadius: 4,
           labelStyle: {
             fill: isRelation ? 'hsl(218 55% 24%)' : 'hsl(218 45% 40%)',
             fontSize: 11,
@@ -248,9 +299,7 @@ ${nodeSvg}
             onToggleExpandedView={() =>
               onChangeViewMode(viewMode === 'expanded' ? 'embedded' : 'expanded')
             }
-            onToggleFullscreen={() =>
-              onChangeViewMode(viewMode === 'fullscreen' ? 'embedded' : 'fullscreen')
-            }
+            onToggleFullscreen={() => void toggleFullscreen()}
             onExportSvg={handleExportSvg}
           />
         </div>
@@ -264,7 +313,7 @@ ${nodeSvg}
             <Button
               variant="primary"
               size="sm"
-              onClick={() => onChangeViewMode('embedded')}
+              onClick={() => void toggleFullscreen()}
             >
               <Minimize className="h-4 w-4" aria-hidden="true" />
               <span>Exit full screen</span>
@@ -298,9 +347,10 @@ ${nodeSvg}
   if (viewMode === 'fullscreen') {
     return (
       <div
+        ref={fullscreenRef}
         role="region"
         aria-label="Full screen knowledge graph"
-        className="fixed inset-0 z-50 flex flex-col gap-3 bg-blue-25 p-3 sm:p-5"
+        className="fixed inset-0 z-50 flex flex-col gap-3 bg-blue-25 p-3 sm:p-5 [fullscreen]:h-screen [fullscreen]:w-screen"
       >
         <div
           className={[
