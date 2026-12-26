@@ -174,9 +174,23 @@ async def chat(payload: ChatRequest, user=Depends(get_current_user)):
     if focus:
         grounded_question += "\nGraph context from selected extracted nodes: " + "; ".join(dict.fromkeys(focus))
 
-    retrieved = await _retrieve(owner, grounded_question, scoped_documents or None)
+    prior_messages = session.get("messages", []) if session else []
+    conversation_history = [
+        {"role": message.get("role"), "content": message.get("content", "")}
+        for message in prior_messages[-8:]
+        if message.get("role") in {"user", "assistant"}
+    ]
+    retrieval_question = "\n".join(
+        [message["content"] for message in conversation_history[-4:] if message["content"]]
+        + [grounded_question]
+    )
+    retrieved = await _retrieve(owner, retrieval_question, scoped_documents or None)
     try:
-        result = answer_with_context(grounded_question, retrieved) if retrieved else {
+        result = answer_with_context(
+            grounded_question,
+            retrieved,
+            conversation_history=conversation_history,
+        ) if retrieved else {
             "answer": ABSTAIN, "sources": [], "found": False}
     except AIUnavailableError:
         result = {"answer": "AI chat is unavailable because the Groq service is not configured. Your uploaded sources remain available in search and node details.",

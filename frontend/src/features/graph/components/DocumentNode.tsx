@@ -41,7 +41,7 @@ export function RootNode({ data }: NodeProps<Node<MindMapNodeData>>) {
           </span>
         ) : null}
       </div>
-      <p className="mt-1 text-[15px] font-semibold leading-snug text-white">{data.label}</p>
+      <p className="mt-1 line-clamp-2 text-[15px] font-semibold leading-snug text-white" title={data.label}>{data.label}</p>
       <p className="mt-0.5 text-[12px] text-blue-100">{data.subtitle}</p>
       <Handle
         type="source"
@@ -83,7 +83,7 @@ export function DocumentNode({ data }: NodeProps<Node<MindMapNodeData>>) {
           </span>
         ) : null}
       </div>
-      <p className="mt-1 truncate text-[14px] font-semibold leading-snug text-blue-900" title={data.label}>
+      <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-snug text-blue-900" title={data.label}>
         {data.label}
       </p>
       <p className="mt-0.5 text-[12px] text-blue-700">{data.subtitle}</p>

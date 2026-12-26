@@ -33,7 +33,7 @@ export function TopicNode({ data }: NodeProps<Node<MindMapNodeData>>) {
           </span>
         ) : null}
       </div>
-      <p className="mt-1 text-[14px] font-semibold leading-snug text-blue-900">{data.label}</p>
+      <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-snug text-blue-900" title={data.label}>{data.label}</p>
       <p className="mt-0.5 text-[12px] text-blue-700">{data.subtitle}</p>
       <Handle
         type="source"

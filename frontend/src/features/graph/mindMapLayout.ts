@@ -13,8 +13,8 @@ export function computeMindMapLayout(
   if (nodes.length === 0) return positions;
 
   const isCompact = viewportWidth < 640;
-  const colGap = isCompact ? 210 : 250;
-  const rowGap = isCompact ? 135 : 155;
+  const colGap = isCompact ? 280 : 330;
+  const rowGap = isCompact ? 205 : 225;
 
   const byKind = {
     root: nodes.filter((n) => n.kind === 'root'),
@@ -44,7 +44,7 @@ export function computeMindMapLayout(
       : rowNodes;
 
     // Wrap into sub-rows if a tier has many nodes so the graph stays balanced
-    const maxPerRow = isCompact ? 3 : 6;
+    const maxPerRow = isCompact ? 2 : 4;
     const chunks: HierarchyGraphNode[][] = [];
     for (let i = 0; i < ordered.length; i += maxPerRow) {
       chunks.push(ordered.slice(i, i + maxPerRow));
@@ -53,7 +53,7 @@ export function computeMindMapLayout(
     chunks.forEach((chunk, chunkIdx) => {
       const totalWidth = (chunk.length - 1) * colGap;
       const startX = -totalWidth / 2;
-      const subY = y + chunkIdx * (rowGap * 0.85);
+      const subY = y + chunkIdx * rowGap;
       chunk.forEach((node, idx) => {
         positions.set(node.id, {
           x: Math.round(startX + idx * colGap),

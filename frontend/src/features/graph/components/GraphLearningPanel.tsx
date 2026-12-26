@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
+import { BookOpenText, CircleHelp } from 'lucide-react';
 import { AppApiError, isDemoMode } from '../../../api/client';
 import { api } from '../../../api/endpoints';
 import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
 import { ErrorBanner } from '../../../components/ui/Feedback';
+import { normalizeSpeechText } from '../../../utils/speechText';
 
 type QuizQuestion = {
   question: string;
@@ -51,6 +53,7 @@ export function GraphLearningPanel({
   const [transcribing, setTranscribing] = useState(false);
   const [transcript, setTranscript] = useState<string | null>(null);
   const [transcriptionError, setTranscriptionError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'notes' | 'quiz'>('notes');
 
   useEffect(() => () => {
     playbackGenerationRef.current += 1;
@@ -65,7 +68,7 @@ export function GraphLearningPanel({
     if (!pendingAudioRef.current || pendingSummaryRef.current !== summary) {
       const requestedSummary = summary;
       pendingSummaryRef.current = requestedSummary;
-      const request = api.generateGraphSummaryAudio(requestedSummary)
+      const request = api.generateGraphSummaryAudio(normalizeSpeechText(requestedSummary))
         .then((blob) => {
           const url = URL.createObjectURL(blob);
           if (summaryRef.current === requestedSummary) audioUrlRef.current = url;
@@ -199,28 +202,37 @@ export function GraphLearningPanel({
   };
 
   return (
-    <Card className="min-w-0">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <Card className="min-w-0 overflow-hidden p-0">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-blue-100 px-4 pt-4 sm:px-5">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Graph notes &amp; quiz</h2>
-          <p className="mt-1 text-sm text-slate-600">Summaries and questions use the selected documents and their extracted graph.</p>
+          <h2 className="text-lg font-semibold text-blue-900">Learn from your graph</h2>
+          <p className="mt-1 pb-3 text-sm text-blue-700">Notes and questions grounded in your selected documents.</p>
         </div>
-        <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+        <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800">
           {isDemoMode() ? 'Demo preview' : 'AI generated from sources'}
         </span>
       </div>
 
-      <section className="mt-4 border-t border-slate-200 pt-4" aria-labelledby="graph-notes-title">
+      <div role="tablist" aria-label="Graph learning tools" className="flex gap-1 overflow-x-auto border-b border-blue-100 bg-blue-50/70 px-3 py-2 sm:px-4">
+        <button type="button" role="tab" aria-selected={activeTab === 'notes'} onClick={() => setActiveTab('notes')} className={`inline-flex min-h-10 items-center gap-2 rounded-control px-3 text-sm font-semibold transition-colors ${activeTab === 'notes' ? 'bg-white text-blue-900 shadow-sm ring-1 ring-blue-200' : 'text-blue-700 hover:bg-white/70 hover:text-blue-900'}`}>
+          <BookOpenText className="h-4 w-4" aria-hidden="true" /> Notes &amp; audio
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'quiz'} onClick={() => setActiveTab('quiz')} className={`inline-flex min-h-10 items-center gap-2 rounded-control px-3 text-sm font-semibold transition-colors ${activeTab === 'quiz' ? 'bg-white text-blue-900 shadow-sm ring-1 ring-blue-200' : 'text-blue-700 hover:bg-white/70 hover:text-blue-900'}`}>
+          <CircleHelp className="h-4 w-4" aria-hidden="true" /> Quiz
+        </button>
+      </div>
+
+      <section role="tabpanel" aria-labelledby="graph-notes-title" hidden={activeTab !== 'notes'} className="p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id="graph-notes-title" className="font-medium text-slate-900">Document notes</h3>
+          <h3 id="graph-notes-title" className="font-medium text-blue-900">Document notes</h3>
           {!summary ? <Button onClick={onGenerateSummary} loading={summaryLoading} disabled={!documentIds.length}>Generate summary</Button> : null}
         </div>
-        {summaryLoading && !summary ? <p className="mt-3 text-sm text-slate-600">Building notes from extracted concepts and relationships…</p> : null}
+        {summaryLoading && !summary ? <p className="mt-3 text-sm text-blue-700">Building notes from extracted concepts and relationshipsâ€¦</p> : null}
         {summaryError ? <div className="mt-3"><ErrorBanner message={summaryError} /></div> : null}
         {summary ? (
           <>
-            <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{summary}</p>
-            {summarySources.length ? <p className="mt-2 text-xs text-slate-500">Sources: {summarySources.map((source) => source.filename).join(', ')}</p> : null}
+            <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-blue-800">{summary}</p>
+            {summarySources.length ? <p className="mt-2 text-xs text-blue-600">Sources: {summarySources.map((source) => source.filename).join(', ')}</p> : null}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button size="sm" onClick={() => void playSummary()} loading={audioLoading} disabled={audioLoading || !summary || isDemoMode()}>Play</Button>
               <Button size="sm" variant="outline" onClick={() => { audioRef.current?.pause(); setPlaying(false); }} disabled={!playing}>Pause</Button>
@@ -254,45 +266,46 @@ export function GraphLearningPanel({
         ) : null}
       </section>
 
-      <section className="mt-4 border-t border-slate-200 pt-4" aria-labelledby="graph-quiz-title">
+      <section role="tabpanel" aria-labelledby="graph-quiz-title" hidden={activeTab !== 'quiz'} className="p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 id="graph-quiz-title" className="font-medium text-slate-900">Knowledge check</h3>
-            <p className="mt-1 text-sm text-slate-600">Each answer is tied to a source chunk and page when available.</p>
+            <h3 id="graph-quiz-title" className="font-medium text-blue-900">Knowledge check</h3>
+            <p className="mt-1 text-sm text-blue-700">Each answer is tied to a source chunk and page when available.</p>
           </div>
           <Button variant="outline" onClick={() => void generateQuiz()} loading={quizLoading} disabled={!documentIds.length || quizLoading}>Generate quiz</Button>
         </div>
         {quizError ? <div className="mt-3"><ErrorBanner message={quizError} /></div> : null}
         <div className="mt-3 space-y-3">
           {quiz.map((item, index) => (
-            <article key={`${item.source_id}-${index}`} className="rounded-lg border border-slate-200 p-3">
-              <p className="text-sm font-medium text-slate-900">{index + 1}. {item.question}</p>
-              <ul className="mt-2 space-y-1 text-sm text-slate-700">{item.options.map((option) => <li key={option}>{option}</li>)}</ul>
+            <article key={`${item.source_id}-${index}`} className="rounded-lg border border-blue-200 p-3">
+              <p className="text-sm font-medium text-blue-900">{index + 1}. {item.question}</p>
+              <ul className="mt-2 space-y-1 text-sm text-blue-800">{item.options.map((option) => <li key={option}>{option}</li>)}</ul>
               <Button size="sm" variant="ghost" className="mt-2" onClick={() => setRevealed((current) => ({ ...current, [index]: !current[index] }))}>
                 {revealed[index] ? 'Hide answer' : 'Show answer'}
               </Button>
-              {revealed[index] ? <p className="mt-1 text-sm text-slate-700">Answer: {item.correct_answer}. {item.explanation}{item.page != null ? ` (page ${item.page})` : ''}</p> : null}
+              {revealed[index] ? <p className="mt-1 text-sm text-blue-800">Answer: {item.correct_answer}. {item.explanation}{item.page != null ? ` (page ${item.page})` : ''}</p> : null}
             </article>
           ))}
         </div>
       </section>
 
-      <section className="mt-4 border-t border-slate-200 pt-4" aria-labelledby="audio-transcription-title">
-        <h3 id="audio-transcription-title" className="font-medium text-slate-900">Audio transcription</h3>
-        <p className="mt-1 text-sm text-slate-600">Transcribe an audio recording with the configured Groq speech service.</p>
+      <section className="mt-4 border-t border-blue-200 pt-4" aria-labelledby="audio-transcription-title">
+        <h3 id="audio-transcription-title" className="font-medium text-blue-900">Audio transcription</h3>
+        <p className="mt-1 text-sm text-blue-700">Transcribe an audio recording with the configured Groq speech service.</p>
         <input
-          className="mt-3 block max-w-full text-sm text-slate-700 file:mr-3 file:rounded-control file:border file:border-blue-200 file:bg-blue-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-blue-800"
+          className="mt-3 block max-w-full text-sm text-blue-800 file:mr-3 file:rounded-control file:border file:border-blue-200 file:bg-blue-50 file:px-3 file:py-2 file:text-sm file:font-medium file:text-blue-800"
           type="file"
           accept=".flac,.mp3,.mp4,.mpeg,.mpga,.m4a,.ogg,.wav,.webm,audio/*"
           disabled={transcribing || isDemoMode()}
           onChange={(event) => void transcribeFile(event.target.files?.[0])}
           aria-label="Choose audio to transcribe"
         />
-        {isDemoMode() ? <p className="mt-2 text-xs text-slate-500">Audio transcription is disabled in demo mode.</p> : null}
-        {transcribing ? <p className="mt-2 text-sm text-slate-600">Transcribing audio…</p> : null}
+        {isDemoMode() ? <p className="mt-2 text-xs text-blue-600">Audio transcription is disabled in demo mode.</p> : null}
+        {transcribing ? <p className="mt-2 text-sm text-blue-700">Transcribing audioâ€¦</p> : null}
         {transcriptionError ? <div className="mt-2"><ErrorBanner message={transcriptionError} /></div> : null}
-        {transcript ? <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-700">{transcript}</p> : null}
+        {transcript ? <p className="mt-3 whitespace-pre-wrap rounded-lg bg-blue-50 p-3 text-sm leading-6 text-blue-800">{transcript}</p> : null}
       </section>
     </Card>
   );
 }
+
