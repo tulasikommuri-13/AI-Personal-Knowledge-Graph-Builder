@@ -1,6 +1,6 @@
 
 """FastAPI application setup and lifecycle management."""
-from app.api import ai
+
 from contextlib import asynccontextmanager
 import logging
 from typing import AsyncIterator
@@ -13,7 +13,7 @@ from starlette.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.ai.ai_service import AIService
-from app.api import auth, documents, graph, health
+from app.api import ai, auth, documents, graph, health, intelligence, learning, workspace
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -27,6 +27,13 @@ settings = get_settings()
 
 INTERRUPTED_STATUSES = [
     "queued",
+    "processing",
+    "text_extraction",
+    "chunking",
+    "concept_extraction",
+    "relationship_extraction",
+    "embedding_generation",
+    "neo4j_persistence",
     "parsing",
     "extracting",
     "embedding",
@@ -49,8 +56,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         mongo.connect()
         if mongo.client is not None:
             await mongo.initialize()
-    except Exception:
-        logger.error("MongoDB connection setup failed; starting without storage")
+    except Exception as exc:
+        # Do not leave a lazy Motor database bound after the startup ping fails.
+        # Routes then return the normal DATABASE_UNAVAILABLE response instead
+        # of reaching an unauthenticated MongoDB operation later in a request.
+        mongo.close()
+        logger.error(
+            "MongoDB connection setup failed; starting without storage (%s)",
+            type(exc).__name__,
+        )
 
     try:
         if mongo.database is not None:
@@ -136,7 +150,9 @@ async def mongo_error_handler(_: Request, _exc: PyMongoError) -> JSONResponse:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_url],
+    allow_origins=list(dict.fromkeys([settings.frontend_url,
+                                     "http://localhost:5173",
+                                     "http://127.0.0.1:5173"])),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -180,6 +196,10 @@ app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(graph.router)
 app.include_router(ai.router)
+app.include_router(intelligence.router)
+app.include_router(learning.router)
+app.include_router(workspace.router)
+
 
 @app.get("/metrics", include_in_schema=False)
 async def metrics() -> Response:

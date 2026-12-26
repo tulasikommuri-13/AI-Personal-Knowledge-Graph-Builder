@@ -58,10 +58,14 @@ def test_transcribe_audio_empty_file(tmp_path):
         transcribe_audio(str(audio_path))
 
 
-def test_transcribe_audio_missing_api_key(tmp_path):
+def test_transcribe_audio_missing_api_key(tmp_path, monkeypatch):
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"fake audio data")
 
+    monkeypatch.setattr(
+        "app.ai.audio_transcriber.get_settings",
+        lambda: SimpleNamespace(groq_api_key=""),
+    )
     with patch.dict("os.environ", {}, clear=True):
         with pytest.raises(RuntimeError):
             transcribe_audio(str(audio_path))

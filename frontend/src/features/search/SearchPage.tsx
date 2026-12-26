@@ -152,8 +152,8 @@ export function SearchPage() {
                   {item.filename}
                 </h2>
                 <div className="flex shrink-0 items-center gap-3 text-[14px] text-blue-700">
-                  <span className="font-mono-num">p.{item.page}</span>
-                  <span className="font-mono-num">Score {item.score.toFixed(2)}</span>
+                  {item.page ? <span className="font-mono-num">p.{item.page}</span> : item.slide ? <span className="font-mono-num">slide {item.slide}</span> : null}
+                  {typeof item.score === 'number' ? <span className="font-mono-num">Score {item.score.toFixed(2)}</span> : null}
                 </div>
               </div>
               <div className="mt-3">

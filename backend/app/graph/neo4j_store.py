@@ -117,36 +117,28 @@ class Neo4jStore:
                   AND a.entity_id IS NOT NULL AND b.entity_id IS NOT NULL
                 RETURN a, r, b
             """).data()
-            groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
             for row in legacy_edges:
                 a, relation, b = row["a"], row["r"], row["b"]
                 rel_type = " ".join(str(relation.get("relation_type") or relation.get("type") or "related_to").casefold().split()) or "related_to"
                 owner = str(relation["owner_id"])
                 source, target = str(a["entity_id"]), str(b["entity_id"])
-                key = (owner, source, target, rel_type)
-                groups.setdefault(key, []).append({
-                    "edge": relation,
-                    "documents": [str(relation["document_id"])] if relation.get("document_id") else [],
-                })
-            for (owner, source, target, rel_type), rows in groups.items():
-                edge_id = _identity(owner, source, target, rel_type)
-                document_ids = sorted({doc_id for row in rows for doc_id in row["documents"]})
-                primary = rows[0]["edge"]
+                # Keep every legacy relationship. Its element ID makes the
+                # backfilled ID stable on retry without collapsing parallel
+                # edges or discarding any relationship-level provenance.
+                edge_id = _identity(owner, source, target, rel_type,
+                                    str(relation.element_id))
+                document_ids = [str(relation["document_id"])] if relation.get("document_id") else []
                 session.run("""
                     MATCH ()-[r:RELATED_TO]-()
                     WHERE elementId(r) = $relationship_element_id
                     SET r.edge_id = $edge_id, r.type = $rel_type,
-                        r.document_ids = $document_ids,
+                        r.document_ids = CASE
+                            WHEN size(coalesce(r.document_ids, [])) > 0 THEN r.document_ids
+                            ELSE $document_ids END,
                         r.properties_json = coalesce(r.properties_json, '{}'),
                         r.manual = coalesce(r.manual, false)
-                """, relationship_element_id=primary.element_id, edge_id=edge_id,
+                """, relationship_element_id=relation.element_id, edge_id=edge_id,
                     rel_type=rel_type, document_ids=document_ids)
-                for duplicate in rows[1:]:
-                    session.run("""
-                        MATCH ()-[r:RELATED_TO]-()
-                        WHERE elementId(r) = $relationship_element_id
-                        DELETE r
-                    """, relationship_element_id=duplicate["edge"].element_id)
 
     def close(self) -> None:
         if self.driver is not None:
@@ -182,15 +174,21 @@ class Neo4jStore:
                 name, normalized, entity_type, props = _entity_values(entity)
                 if not normalized:
                     continue
-                entity_id = _identity(owner_id, normalized, entity_type)
+                existing = session.run("""
+                    MATCH (e:Entity {owner_id: $owner_id, normalized_name: $normalized, type: $entity_type})
+                    RETURN e.entity_id AS entity_id LIMIT 1
+                """, owner_id=owner_id, normalized=normalized, entity_type=entity_type).single()
+                entity_id = str(existing["entity_id"]) if existing else _identity(owner_id, normalized, entity_type)
                 ids[(normalized, entity_type)] = entity_id
                 record = session.run("""
                     MERGE (e:Entity {owner_id: $owner_id, entity_id: $entity_id})
                     ON CREATE SET e.name = $name, e.normalized_name = $normalized,
-                                  e.type = $entity_type, e.properties_json = $properties_json
+                                  e.type = $entity_type, e.properties_json = $properties_json,
+                                  e.semantic = true
                     ON MATCH SET e.name = CASE WHEN trim(coalesce(e.name, '')) = '' THEN $name ELSE e.name END,
                                  e.properties_json = CASE WHEN coalesce(e.properties_json, '{}') = '{}'
-                                                          THEN $properties_json ELSE e.properties_json END
+                                                          THEN $properties_json ELSE e.properties_json END,
+                                 e.semantic = true
                     WITH e
                     MATCH (d:Document {owner_id: $owner_id, document_id: $document_id})
                     MERGE (e)-[m:MENTIONED_IN]->(d)
@@ -244,6 +242,17 @@ class Neo4jStore:
                             document_id=document_id).single()
                         current = _stored_properties(stored["properties_json"]) if stored else {}
                         merged = {**relation_properties, **current}
+                        evidence = []
+                        seen_evidence = set()
+                        for item in [*relation_properties.get("evidence", []), *current.get("evidence", [])]:
+                            if not isinstance(item, dict):
+                                continue
+                            evidence_key = (item.get("chunk_id"), item.get("page"), item.get("slide"), item.get("passage"))
+                            if evidence_key not in seen_evidence:
+                                seen_evidence.add(evidence_key)
+                                evidence.append(item)
+                        if evidence:
+                            merged["evidence"] = evidence
                         if merged != current:
                             session.run("""
                                 MATCH ()-[r:RELATED_TO {owner_id: $owner_id, edge_id: $edge_id}]-()
@@ -260,6 +269,12 @@ class Neo4jStore:
         filters = filters or {}
         params: dict[str, Any] = {"owner_id": owner_id}
         where = ["e.owner_id = $owner_id"]
+        if filters.get("semantic_only"):
+            where.append(
+                "(coalesce(e.manual, false) OR "
+                "(coalesce(e.semantic, false) AND "
+                "coalesce(e.properties_json, '{}') CONTAINS '\"semantic_version\": 2'))"
+            )
         if filters.get("document_id"):
             where.append("EXISTS { MATCH (e)-[:MENTIONED_IN]->(:Document {owner_id: $owner_id, document_id: $document_id}) }")
             params["document_id"] = str(filters["document_id"])
@@ -276,7 +291,7 @@ class Neo4jStore:
                 WITH e ORDER BY e.entity_id LIMIT $limit
                 OPTIONAL MATCH (e)-[r:RELATED_TO {{owner_id: $owner_id}}]->(target:Entity {{owner_id: $owner_id}})
                 WHERE r IS NULL OR $document_id IS NULL OR $document_id IN coalesce(r.document_ids, []) OR coalesce(r.manual, false)
-                RETURN e, r, target
+                RETURN e, properties(r) AS r, target
             """, **{**params, "document_id": params.get("document_id")}).data()
         nodes: dict[str, dict[str, Any]] = {}
         edges: dict[str, dict[str, Any]] = {}
@@ -314,12 +329,52 @@ class Neo4jStore:
             for item in provenance:
                 nodes[item["entity_id"]]["document_ids"] = sorted(set(item["document_ids"]))
                 nodes[item["entity_id"]]["chunk_ids"] = item.get("chunk_ids", [])
+            with driver.session() as session:
+                manual_rows = session.run("""
+                    MATCH (e:Entity {owner_id: $owner_id})
+                    WHERE e.entity_id IN $entity_ids
+                    RETURN e.entity_id AS entity_id, coalesce(e.manual, false) AS manual
+                """, owner_id=owner_id, entity_ids=list(nodes)).data()
+            for item in manual_rows:
+                nodes[item["entity_id"]]["manual"] = bool(item.get("manual", False))
+        if filters.get("semantic_only"):
+            nodes = {
+                node_id: node
+                for node_id, node in nodes.items()
+                if node.get("manual", False)
+                or node.get("properties", {}).get("semantic_version") == 2
+            }
+            edges = {
+                edge_id: edge
+                for edge_id, edge in edges.items()
+                if edge.get("source") in nodes and edge.get("target") in nodes
+            }
         return {"nodes": list(nodes.values()), "edges": list(edges.values())}
 
     @instrument("neo4j", "delete_document")
     def delete_document(self, owner_id: str, document_id: str) -> None:
         driver = self.get_driver()
         with driver.session() as session:
+            relationship_rows = session.run("""
+                MATCH ()-[r:RELATED_TO {owner_id: $owner_id}]-()
+                WHERE $document_id IN coalesce(r.document_ids, [])
+                RETURN r.edge_id AS edge_id, r.properties_json AS properties_json
+            """, owner_id=owner_id, document_id=document_id).data()
+            for relationship in relationship_rows:
+                properties = _stored_properties(relationship.get("properties_json"))
+                evidence = [item for item in properties.get("evidence", [])
+                            if not isinstance(item, dict)
+                            or (item.get("document_id") != document_id
+                                and not str(item.get("chunk_id", "")).startswith(f"{document_id}:"))]
+                if evidence:
+                    properties["evidence"] = evidence
+                else:
+                    properties.pop("evidence", None)
+                session.run("""
+                    MATCH ()-[r:RELATED_TO {owner_id: $owner_id, edge_id: $edge_id}]-()
+                    SET r.properties_json = $properties_json
+                """, owner_id=owner_id, edge_id=relationship["edge_id"],
+                    properties_json=json.dumps(properties, ensure_ascii=False, sort_keys=True))
             # Remove only this document's edge provenance. Keep manually created edges.
             session.run("""
                 MATCH ()-[r:RELATED_TO {owner_id: $owner_id}]-()
@@ -380,8 +435,15 @@ class Neo4jStore:
 
     @instrument("neo4j", "update_node")
     def update_node(self, owner_id: str, node_id: str,
-                    properties: dict[str, Any]) -> dict[str, Any] | None:
+                    properties: dict[str, Any], name: str | None = None,
+                    entity_type: str | None = None) -> dict[str, Any] | None:
         patch = _json_object(properties)
+        normalized = " ".join(name.casefold().split()) if name is not None else None
+        if name is not None and not normalized:
+            raise ValueError("Node name cannot be empty.")
+        normalized_type = " ".join(entity_type.casefold().split()) if entity_type is not None else None
+        if entity_type is not None and not normalized_type:
+            raise ValueError("Node type cannot be empty.")
         with self.get_driver().session() as session:
             row = session.run("""
                 MATCH (e:Entity {owner_id: $owner_id, entity_id: $node_id})
@@ -389,14 +451,29 @@ class Neo4jStore:
             """, owner_id=owner_id, node_id=node_id).single()
             if row is None:
                 return None
+            if normalized is not None or normalized_type is not None:
+                duplicate = session.run("""
+                    MATCH (other:Entity {owner_id: $owner_id})
+                    WHERE other.entity_id <> $node_id
+                      AND other.normalized_name = coalesce($normalized, other.normalized_name)
+                      AND other.type = coalesce($entity_type, other.type)
+                    RETURN other.entity_id AS entity_id LIMIT 1
+                """, owner_id=owner_id, node_id=node_id, normalized=normalized,
+                    entity_type=normalized_type).single()
+                if duplicate:
+                    raise ValueError("A concept with this name and type already exists.")
             current = _stored_properties(row["e"].get("properties_json"))
             current.update(patch)
             node = session.run("""
                 MATCH (e:Entity {owner_id: $owner_id, entity_id: $node_id})
-                SET e.properties_json = $properties_json
+                SET e.properties_json = $properties_json,
+                    e.name = coalesce($name, e.name),
+                    e.normalized_name = coalesce($normalized, e.normalized_name),
+                    e.type = coalesce($entity_type, e.type)
                 RETURN e
             """, owner_id=owner_id, node_id=node_id,
-                properties_json=json.dumps(current, ensure_ascii=False, sort_keys=True)).single()["e"]
+                properties_json=json.dumps(current, ensure_ascii=False, sort_keys=True),
+                name=name, normalized=normalized, entity_type=normalized_type).single()["e"]
         return self._node_result(node, owner_id)
 
     @instrument("neo4j", "create_relationship")

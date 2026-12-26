@@ -4,7 +4,22 @@ from typing import Any, Protocol, Sequence
 from pydantic import BaseModel, Field
 
 class DocumentStatus(str, Enum):
-    queued='queued'; parsing='parsing'; extracting='extracting'; embedding='embedding'; graphing='graphing'; ready='ready'; failed='failed'
+    queued='queued'
+    processing='processing'
+    text_extraction='text_extraction'
+    chunking='chunking'
+    concept_extraction='concept_extraction'
+    relationship_extraction='relationship_extraction'
+    embedding_generation='embedding_generation'
+    neo4j_persistence='neo4j_persistence'
+    completed='completed'
+    failed='failed'
+    # Compatibility for documents created by earlier releases.
+    parsing='parsing'
+    extracting='extracting'
+    embedding='embedding'
+    graphing='graphing'
+    ready='ready'
 
 class Chunk(BaseModel):
     id: str | None = None
@@ -12,6 +27,9 @@ class Chunk(BaseModel):
     index: int = 0
     page: int | None = None
     slide: int | None = None
+    document_id: str | None = None
+    filename: str | None = None
+    score: float | None = None
 
 class Entity(BaseModel):
     name: str

@@ -1,11 +1,19 @@
 export type DocStatus =
   | 'queued'
+  | 'processing'
+  | 'text_extraction'
+  | 'chunking'
+  | 'concept_extraction'
+  | 'relationship_extraction'
+  | 'embedding_generation'
+  | 'neo4j_persistence'
+  | 'completed'
+  | 'failed'
   | 'parsing'
   | 'extracting'
   | 'embedding'
   | 'graphing'
-  | 'ready'
-  | 'failed';
+  | 'ready';
 
 export type UploadResponse = {
   document_id: string;
@@ -19,6 +27,11 @@ export type GraphNode = {
   type: string;
   document_ids: string[];
   manual: boolean;
+  description?: string;
+  category?: string;
+  confidence?: number;
+  relevance?: number;
+  aliases?: string[];
 };
 
 export type GraphEdge = {
@@ -26,7 +39,7 @@ export type GraphEdge = {
   source: string;
   target: string;
   type: string;
-  confidence: number;
+  confidence?: number;
 };
 
 export type GraphResponse = {
@@ -39,16 +52,18 @@ export type ChatRequest = {
   question: string;
   session_id: string | null;
   document_ids: string[];
+  node_ids?: string[];
 };
 
 export type ChatSource = {
   ref: number;
   document_id: string;
   filename: string;
-  page: number;
+  page?: number;
+  slide?: number;
   chunk_id: string;
   passage: string;
-  score: number;
+  score?: number;
 };
 
 export type ChatResponse = {

@@ -14,11 +14,11 @@ from tenacity import (
     retry,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception_type
+    retry_if_exception
 )
 
 from app.schemas.models import ExtractionResult, Relation
-from .llm import invoke_llm
+from .llm import AIProviderError, invoke_llm
 from .extraction_schemas import RelationshipExtraction
 
 
@@ -31,46 +31,47 @@ prompt = PromptTemplate(
     template="""
 You are an information extraction assistant.
 
-Extract meaningful relationships explicitly stated in the text.
+Extract only meaningful relationships explicitly stated in the text.
 
 Rules:
-1. Identify the source concept.
-2. Identify the relationship.
-3. Identify the target concept.
-4. Use short lowercase relationship names.
-5. Do not invent information.
-6. If no relationships are present, return an empty list.
+1. Use only the allowed concept names supplied below.
+2. Choose one relationship label from:
+   IS_A, PART_OF, USES, DEPENDS_ON, CAUSES, RELATED_TO, IMPLEMENTS, CONTRASTS_WITH.
+3. Do not invent relationships or infer facts outside the source.
+4. Avoid generic, duplicate, self, or weak relationships.
+5. Include confidence from 0-1.
+6. Return an empty list when the source does not support a relationship.
+
+Allowed concepts:
+{concept_names}
 
 Text:
 {text}
 
-{format_instructions}
+Return only valid JSON in this shape:
+{{"relationships":[{{"source":"concept","relationship":"USES","target":"concept","confidence":0.9}}]}}
 """,
-    input_variables=["text"],
-    partial_variables={
-        "format_instructions": parser.get_format_instructions()
-    }
+    input_variables=["text", "concept_names"],
 )
 
 
 @retry(
-    retry=retry_if_exception_type((
-        RateLimitError,
-        APIConnectionError,
-        APITimeoutError,
-        InternalServerError,
-        OutputParserException
+    retry=retry_if_exception(lambda exc: (
+        isinstance(exc, OutputParserException)
+        or isinstance(exc, AIProviderError) and exc.retryable
+        or isinstance(exc, (RateLimitError, APIConnectionError, APITimeoutError, InternalServerError))
     )),
     wait=wait_exponential(multiplier=1, min=2, max=10),
     stop=stop_after_attempt(3),
     reraise=True
 )
-def extract_relationships(text: str) -> ExtractionResult:
+def extract_relationships(text: str, concept_names: list[str] | None = None) -> ExtractionResult:
 
     if not text.strip():
         return ExtractionResult()
 
-    formatted_prompt = prompt.format(text=text)
+    allowed = ", ".join(concept_names or [])
+    formatted_prompt = prompt.format(text=text, concept_names=allowed or "None")
 
     response = invoke_llm(
         formatted_prompt,
@@ -79,14 +80,35 @@ def extract_relationships(text: str) -> ExtractionResult:
 
     extracted = parser.parse(response.content)
 
-    relations = [
-        Relation(
+    allowed_labels = {
+        "IS_A", "PART_OF", "USES", "DEPENDS_ON", "CAUSES", "RELATED_TO",
+        "IMPLEMENTS", "CONTRASTS_WITH",
+    }
+    label_aliases = {
+        "USED_FOR": "USES",
+        "USED_IN": "USES",
+        "USES_FOR": "USES",
+        "CONSUMES": "USES",
+        "RELY_ON": "DEPENDS_ON",
+        "RELIES_ON": "DEPENDS_ON",
+        "BELONGS_TO": "PART_OF",
+        "HAS": "PART_OF",
+        "IS": "IS_A",
+        "INTEGRATES": "IMPLEMENTS",
+        "DIFFERENT_FROM": "CONTRASTS_WITH",
+    }
+    relations = []
+    for item in extracted.relationships:
+        label = item.relationship.strip().upper().replace(" ", "_").replace("-", "_")
+        label = label_aliases.get(label, label)
+        if label not in allowed_labels or item.confidence < 0.55:
+            continue
+        relations.append(Relation(
             source=item.source,
             target=item.target,
-            type=item.relationship.lower()
-        )
-        for item in extracted.relationships
-    ]
+            type=label.lower(),
+            properties={"confidence": item.confidence},
+        ))
 
     return ExtractionResult(relations=relations)
 

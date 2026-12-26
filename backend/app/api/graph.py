@@ -7,18 +7,20 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 from app.core.errors import AppError
 from app.core.security import get_current_user
+from app.db import mongo
 from app.services import integrations
 
 router = APIRouter(prefix="/graph", tags=["graph"])
 
 
 class NodeCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=300)
+    name: str = Field(min_length=1, max_length=300, validation_alias=AliasChoices("name", "label"))
     type: str = Field(default="other", min_length=1, max_length=100)
+    description: str | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("name")
@@ -31,18 +33,23 @@ class NodeCreate(BaseModel):
 
 
 class NodeUpdate(BaseModel):
-    properties: dict[str, Any]
+    label: str | None = Field(default=None, min_length=1, max_length=300)
+    type: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = None
+    properties: dict[str, Any] = Field(default_factory=dict)
 
 
 class RelationshipCreate(BaseModel):
     source: str = Field(min_length=1)
     target: str = Field(min_length=1)
     type: str = Field(default="related_to", min_length=1, max_length=100)
+    confidence: float | None = Field(default=None, ge=0, le=1)
     properties: dict[str, Any] = Field(default_factory=dict)
 
 
 class RelationshipUpdate(BaseModel):
     type: str | None = Field(default=None, min_length=1, max_length=100)
+    confidence: float | None = Field(default=None, ge=0, le=1)
     properties: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -58,20 +65,236 @@ def _owner(user: dict[str, Any]) -> str:
 
 @router.get("")
 async def get_graph(user=Depends(get_current_user), document_id: str | None = None,
-                    entity_type: str | None = None, limit: int = Query(1000, ge=1, le=10000)):
-    return _store().subgraph(_owner(user), {
-        "document_id": document_id, "entity_type": entity_type, "limit": limit
+                    entity_type: str | None = None, limit: int = Query(1000, ge=1, le=10000),
+                    center: str | None = None, depth: int = Query(1, ge=1, le=3),
+                    topic_id: str | None = None):
+    graph = _store().subgraph(_owner(user), {
+        "document_id": document_id, "entity_type": entity_type, "limit": limit,
+        "semantic_only": True,
     })
+    if topic_id and mongo.database is not None:
+        topic = await mongo.database.topics.find_one({"_id": topic_id, "owner_id": _owner(user)})
+        if topic is None:
+            return {"nodes": [], "edges": []}
+        keys = set(topic.get("entity_keys", []))
+        selected_ids = {node["id"] for node in graph["nodes"]
+                        if f"{' '.join(node['name'].casefold().split())}\x1f{node['type'].casefold()}" in keys}
+        graph = {"nodes": [node for node in graph["nodes"] if node["id"] in selected_ids],
+                 "edges": [edge for edge in graph["edges"]
+                           if edge["source"] in selected_ids and edge["target"] in selected_ids]}
+    if center:
+        neighbors = {center}
+        for _ in range(depth):
+            neighbors.update(edge["target"] for edge in graph["edges"] if edge["source"] in neighbors)
+            neighbors.update(edge["source"] for edge in graph["edges"] if edge["target"] in neighbors)
+        graph = {"nodes": [node for node in graph["nodes"] if node["id"] in neighbors],
+                 "edges": [edge for edge in graph["edges"]
+                           if edge["source"] in neighbors and edge["target"] in neighbors]}
+    return graph
+
+
+def _confidence(edge: dict[str, Any]) -> float | None:
+    value = edge.get("properties", {}).get("confidence")
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _source_grounded_explanation(
+    node: dict[str, Any],
+    chunks: list[dict[str, Any]],
+    relationship_context: str,
+    depth: Literal["brief", "deep"],
+) -> str:
+    label = node["label"]
+    relevant = [
+        item["text"]
+        for item in chunks
+        if label.casefold() in item["text"].casefold()
+    ]
+    if not relevant:
+        return (
+            f"The uploaded document does not provide enough source text to explain "
+            f"{label}."
+        )
+    excerpt = " ".join(relevant[:3])
+    if len(excerpt) > 900:
+        excerpt = excerpt[:897].rsplit(" ", 1)[0] + "..."
+    explanation = (
+        f"{label} is discussed in the uploaded document in the following source "
+        f"evidence: {excerpt}"
+    )
+    if relationship_context:
+        explanation += (
+            f" The document also records direct relationships to "
+            f"{relationship_context}."
+        )
+    if depth == "deep":
+        explanation += (
+            " The source excerpts above are the basis for this explanation. "
+            "The document does not provide enough evidence for claims beyond these "
+            "passages."
+        )
+    return explanation
+
+
+@router.get("/nodes/{node_id}")
+async def get_node(node_id: str, user=Depends(get_current_user)):
+    owner = _owner(user)
+    graph = _store().subgraph(owner, {"limit": 10000})
+    node = next((item for item in graph["nodes"] if item["id"] == node_id), None)
+    if node is None:
+        raise AppError(404, "NOT_FOUND", "Graph node not found.")
+
+    neighbors = []
+    for edge in graph["edges"]:
+        if edge["source"] == node_id:
+            other_id, direction = edge["target"], "out"
+        elif edge["target"] == node_id:
+            other_id, direction = edge["source"], "in"
+        else:
+            continue
+        other = next((item for item in graph["nodes"] if item["id"] == other_id), None)
+        if other is None:
+            continue
+        neighbors.append({"edge_id": edge["id"], "direction": direction,
+                          "relation": edge["type"], "confidence": _confidence(edge),
+                          "evidence": edge.get("properties", {}).get("evidence", []),
+                          "node": {"id": other["id"], "label": other["name"],
+                                   "type": other["type"], "document_ids": other.get("document_ids", []),
+                                   "manual": other.get("manual", False)}})
+
+    mentions = []
+    if mongo.database is not None and node.get("chunk_ids"):
+        chunk_rows = [row async for row in mongo.database.chunks.find(
+            {"_id": {"$in": node["chunk_ids"]}, "owner_id": owner})]
+        doc_ids = list(dict.fromkeys(str(row.get("document_id", "")) for row in chunk_rows))
+        docs = {str(row["_id"]): row async for row in mongo.database.documents.find(
+            {"_id": {"$in": doc_ids}, "owner_id": owner}, {"filename": 1, "_id": 1})}
+        for chunk in chunk_rows:
+            mentions.append({"document_id": str(chunk.get("document_id", "")),
+                             "filename": docs.get(str(chunk.get("document_id", "")), {}).get("filename", "Unknown document"),
+                             "page": chunk.get("page"), "chunk_id": str(chunk.get("_id", "")),
+                             "slide": chunk.get("slide"), "passage": chunk.get("text", "")})
+
+    return {"id": node["id"], "label": node["name"], "type": node["type"],
+            "document_ids": node.get("document_ids", []), "manual": node.get("manual", False),
+            "description": node.get("properties", {}).get("description"),
+            "properties": node.get("properties", {}), "neighbors": neighbors,
+            "mentions": mentions}
+
+
+@router.post("/nodes/{node_id}/explain")
+async def explain_node(
+    node_id: str,
+    depth: Literal["brief", "deep"] = "brief",
+    user=Depends(get_current_user),
+):
+    node = await get_node(node_id, user=user)
+    from app.core.config import get_settings
+    if not get_settings().groq_api_key.strip():
+        return {"node_id": node_id, "label": node["label"],
+                "explanation": "AI explanations are unavailable because GROQ_API_KEY is not configured.",
+                "related_concepts": [item["node"]["label"] for item in node["neighbors"]], "sources": []}
+    chunks = []
+    for mention in node["mentions"]:
+        chunks.append({"id": mention["chunk_id"], "text": mention["passage"],
+                       "page": mention["page"], "document_id": mention["document_id"]})
+    from app.ai.rag import answer_with_context
+    from app.schemas.models import Chunk
+    if not chunks:
+        return {
+            "node_id": node_id,
+            "label": node["label"],
+            "explanation": (
+                "The uploaded document does not provide enough source text to explain "
+                "this concept."
+            ),
+            "related_concepts": [item["node"]["label"] for item in node["neighbors"]],
+            "sources": [],
+        }
+    relationship_context = "; ".join(
+        f"{item['node']['label']} ({item['relation']})"
+        for item in node["neighbors"][:12]
+    )
+    detail_instruction = (
+        "Give a detailed explanation with: concept meaning, why it matters in this "
+        "document, how it works or is used if supported, and how it connects to "
+        "related concepts."
+        if depth == "deep"
+        else "Give a clear 2-3 paragraph explanation."
+    )
+    try:
+        result = answer_with_context(
+            (
+                f"Explain the concept '{node['label']}' using only the source excerpts. "
+                f"{detail_instruction} "
+                "Do not add generic knowledge. If the source does not support a claim, "
+                "say that the document does not provide enough information. "
+                "Use numbered citations."
+            ),
+            [Chunk(**item) for item in chunks[:6]],
+            graph_context=(
+                f"Concept category: {node['type']}. "
+                f"Direct relationships: {relationship_context or 'None documented.'}"
+            ),
+        )
+    except Exception as exc:
+        if isinstance(exc, RuntimeError):
+            fallback_sources = [
+                {
+                    "ref": index,
+                    "chunk_id": mention["chunk_id"],
+                    "document_id": mention["document_id"],
+                    "filename": mention["filename"],
+                    "page": mention["page"],
+                    "slide": mention["slide"],
+                    "passage": mention["passage"],
+                    "score": None,
+                }
+                for index, mention in enumerate(node["mentions"][:6], start=1)
+            ]
+            return {
+                "node_id": node_id,
+                "label": node["label"],
+                "explanation": _source_grounded_explanation(
+                    node,
+                    chunks,
+                    relationship_context,
+                    depth,
+                ),
+                "related_concepts": [
+                    item["node"]["label"] for item in node["neighbors"]
+                ],
+                "sources": fallback_sources,
+            }
+        raise
+    mention_by_chunk = {item["chunk_id"]: item for item in node["mentions"]}
+    sources = [{**source, **{key: mention_by_chunk.get(source.get("chunk_id", ""), {}).get(key)
+                             for key in ("filename", "document_id", "page", "slide")}}
+               for source in result["sources"]]
+    return {"node_id": node_id, "label": node["label"], "explanation": result["answer"],
+            "related_concepts": [item["node"]["label"] for item in node["neighbors"]],
+            "sources": sources}
 
 
 @router.post("/nodes", status_code=201)
 async def create_node(body: NodeCreate, user=Depends(get_current_user)):
-    return _store().create_node(_owner(user), body.name, body.type, body.properties)
+    properties = {**body.properties}
+    if body.description is not None:
+        properties["description"] = body.description
+    return _store().create_node(_owner(user), body.name, body.type, properties)
 
 
 @router.patch("/nodes/{node_id}")
 async def update_node(node_id: str, body: NodeUpdate, user=Depends(get_current_user)):
-    result = _store().update_node(_owner(user), node_id, body.properties)
+    properties = {**body.properties}
+    if body.description is not None:
+        properties["description"] = body.description
+    updates = {}
+    if body.label is not None:
+        updates["name"] = body.label
+    if body.type is not None:
+        updates["entity_type"] = body.type
+    result = _store().update_node(_owner(user), node_id, properties, **updates)
     if result is None:
         raise AppError(404, "NOT_FOUND", "Graph node not found.")
     return result
@@ -85,24 +308,33 @@ async def delete_node(node_id: str, user=Depends(get_current_user)):
 
 
 @router.post("/relationships", status_code=201)
+@router.post("/edges", status_code=201)
 async def create_relationship(body: RelationshipCreate, user=Depends(get_current_user)):
+    properties = {**body.properties}
+    if body.confidence is not None:
+        properties["confidence"] = body.confidence
     result = _store().create_relationship(_owner(user), body.source, body.target,
-                                          body.type, body.properties)
+                                          body.type, properties)
     if result is None:
         raise AppError(404, "NOT_FOUND", "One or both graph nodes were not found.")
     return result
 
 
 @router.patch("/relationships/{edge_id}")
+@router.patch("/edges/{edge_id}")
 async def update_relationship(edge_id: str, body: RelationshipUpdate,
                               user=Depends(get_current_user)):
-    result = _store().update_relationship(_owner(user), edge_id, body.type, body.properties)
+    properties = {**body.properties}
+    if body.confidence is not None:
+        properties["confidence"] = body.confidence
+    result = _store().update_relationship(_owner(user), edge_id, body.type, properties)
     if result is None:
         raise AppError(404, "NOT_FOUND", "Graph relationship not found.")
     return result
 
 
 @router.delete("/relationships/{edge_id}", status_code=204)
+@router.delete("/edges/{edge_id}", status_code=204)
 async def delete_relationship(edge_id: str, user=Depends(get_current_user)):
     if not _store().delete_relationship(_owner(user), edge_id):
         raise AppError(404, "NOT_FOUND", "Graph relationship not found.")
@@ -170,6 +402,7 @@ def _markdown(graph: dict[str, Any]) -> str:
 
 
 @router.get("/export")
+@router.get("/export/graph")
 async def export_graph(format: Literal["json", "csv", "graphml", "markdown"] = "json",
                        user=Depends(get_current_user), document_id: str | None = None):
     graph = _store().subgraph(_owner(user), {"document_id": document_id})

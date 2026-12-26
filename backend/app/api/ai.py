@@ -1,4 +1,4 @@
-
+﻿
 import inspect
 import tempfile
 from pathlib import Path
@@ -19,6 +19,7 @@ from app.core.errors import AppError
 from app.db.mongo import get_database
 from app.schemas.models import Chunk, ChunkDetail
 from app.services import integrations
+from starlette.background import BackgroundTask
 
 from app.ai.rag import answer_question
 from app.ai.related_documents import calculate_entity_overlap
@@ -122,6 +123,10 @@ def _graph_facts(graph, document_id):
     return facts
 
 
+def _cleanup_audio(path: str) -> None:
+    Path(path).unlink(missing_ok=True)
+
+
 async def _document_graph(owner_id, document_id):
     if integrations.graph_store is None:
         return {"nodes": [], "edges": []}
@@ -154,7 +159,7 @@ async def get_document_chunks(document_id, owner_id):
             "Document not found."
         )
 
-    if document.get("status") != "ready":
+    if document.get("status") not in {"ready", "completed"}:
         raise AppError(
             409,
             "DOCUMENT_NOT_READY",
@@ -224,7 +229,7 @@ async def ask_across_documents(
         row async for row in db.documents.find({
             "_id": {"$in": document_ids},
             "owner_id": owner_id,
-            "status": "ready",
+            "status": {"$in": ["ready", "completed"]},
         })
     ]
     chunks_by_id = {str(row["_id"]): row for row in chunk_rows}
@@ -257,9 +262,42 @@ async def ask_across_documents(
         return answer_question(request.question, [])
 
     graph_facts = []
+    graph_results = []
     for document_id in dict.fromkeys(chunk.document_id for chunk in chunks):
         graph = await _document_graph(owner_id, document_id)
+        graph_results.append((document_id, graph))
         graph_facts.extend(_graph_facts(graph, document_id))
+
+    # Include the stored source chunks behind extracted relationships so a
+    # graph-assisted answer still cites real document excerpts.
+    evidence_chunk_ids = []
+    for document_id, graph in graph_results:
+        for edge in graph.get("edges", []):
+            if document_id not in edge.get("document_ids", []):
+                continue
+            evidence = edge.get("properties", {}).get("evidence", [])
+            for item in evidence if isinstance(evidence, list) else []:
+                if isinstance(item, dict) and item.get("document_id") == document_id and item.get("chunk_id"):
+                    evidence_chunk_ids.append(str(item["chunk_id"]))
+    evidence_chunk_ids = list(dict.fromkeys(evidence_chunk_ids))[:20]
+    missing_chunk_ids = [chunk_id for chunk_id in evidence_chunk_ids if chunk_id not in hit_by_chunk_id]
+    if missing_chunk_ids:
+        evidence_rows = [row async for row in db.chunks.find({
+            "_id": {"$in": missing_chunk_ids},
+            "owner_id": owner_id,
+            "document_id": {"$in": list(documents_by_id)},
+        })]
+        for record in evidence_rows:
+            chunk_id = str(record.get("_id", ""))
+            chunks.append(ChunkDetail(
+                id=chunk_id,
+                document_id=str(record.get("document_id", "")),
+                text=record.get("text", ""),
+                index=record.get("index", 0),
+                page=record.get("page"),
+                slide=record.get("slide"),
+            ))
+            hit_by_chunk_id[chunk_id] = None
     graph_context = "\n".join(list(dict.fromkeys(graph_facts))[:20])
 
     result = await _invoke(
@@ -327,7 +365,7 @@ async def find_related_documents(
         row async for row in get_database().documents.find({
             "_id": {"$in": candidate_ids},
             "owner_id": owner_id,
-            "status": "ready",
+            "status": {"$in": ["ready", "completed"]},
         })
     ]
     records_by_id = {str(record["_id"]): record for record in records}
@@ -416,6 +454,7 @@ async def generate_document_notes_audio(
         audio_path,
         media_type="audio/wav",
         filename=f"{document_id}-notes.wav",
+        background=BackgroundTask(_cleanup_audio, str(audio_path)),
     )
 
 

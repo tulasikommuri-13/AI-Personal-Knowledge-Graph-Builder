@@ -15,7 +15,7 @@ import {
 import { useToast } from '../../../hooks/useToast';
 import { describeDocStatus, formatBytes } from '../../../utils/statusText';
 
-const GRAPH_ALLOWED_EXTENSIONS = ['pdf', 'docx', 'txt'] as const;
+const GRAPH_ALLOWED_EXTENSIONS = ['pdf', 'docx', 'pptx', 'txt'] as const;
 const MAX_GRAPH_FILE_BYTES = 10 * 1024 * 1024;
 
 type QueuedFile = {
@@ -43,7 +43,7 @@ function getFileExtension(filename: string): string {
 function validateGraphFile(file: File): string | null {
   const ext = getFileExtension(file.name);
   if (!GRAPH_ALLOWED_EXTENSIONS.includes(ext as (typeof GRAPH_ALLOWED_EXTENSIONS)[number])) {
-    return `Action needed: "${file.name}" is not supported. Upload PDF, DOCX, or TXT files.`;
+    return `Action needed: "${file.name}" is not supported. Upload PDF, DOCX, PPTX, or TXT files.`;
   }
   if (file.size === 0) {
     return `Action needed: "${file.name}" is empty.`;
@@ -148,11 +148,19 @@ export function DocumentUploadPanel({
       setQueuedFiles((prev) =>
         prev.map((item) =>
           item.localId === localId
-            ? { ...item, progress: doc.status === 'ready' ? 100 : pct, statusText: describeDocStatus(doc.status).label }
+            ? {
+                ...item,
+                progress: doc.status === 'completed' || doc.status === 'ready' ? 100 : pct,
+                statusText: describeDocStatus(doc.status).label,
+              }
             : item
         )
       );
-      if (doc.status === 'ready' || doc.status === 'failed') {
+      if (
+        doc.status === 'completed'
+        || doc.status === 'ready'
+        || doc.status === 'failed'
+      ) {
         return doc;
       }
       await new Promise((r) => setTimeout(r, 350));
@@ -280,7 +288,7 @@ export function DocumentUploadPanel({
                 Drag and drop multiple files here, or browse
               </p>
               <p className="text-[13px] text-blue-700">
-                Supported: PDF, DOCX, TXT (max 10 MB each)
+                Supported: PDF, DOCX, PPTX, TXT (max 10 MB each)
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -288,7 +296,7 @@ export function DocumentUploadPanel({
                 ref={inputRef}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.txt"
+                accept=".pdf,.docx,.pptx,.txt"
                 onChange={handleInputChange}
                 className="sr-only"
                 aria-label="Select multiple documents for knowledge graph"

@@ -1,4 +1,3 @@
-
 import json
 import re
 
@@ -19,7 +18,7 @@ class QuizQuestion(BaseModel):
     @model_validator(mode="after")
     def validate_answer(self):
         if self.correct_answer not in self.options:
-            raise ValueError("Correct answer must match one of the options.")
+            raise ValueError("Correct answer must match one option.")
         return self
 
 
@@ -28,78 +27,42 @@ class QuizResult(BaseModel):
 
 
 def generate_quiz(chunks: list[Chunk], num_questions: int = 5) -> QuizResult:
-
     if not 1 <= num_questions <= 20:
         raise ValueError("Number of questions must be between 1 and 20.")
-
     if not chunks:
         return QuizResult()
 
-    context = ""
     source_map = {}
-
+    passages = []
     for index, chunk in enumerate(chunks):
         source_id = chunk.id or f"chunk-{index}"
         source_map[source_id] = chunk
+        passages.append(f"SOURCE ID: {source_id}\nPAGE: {chunk.page}\nCONTENT: {chunk.text}")
 
-        context += (
-            f"\nSOURCE ID: {source_id}\n"
-            f"PAGE: {chunk.page}\n"
-            f"CONTENT: {chunk.text}\n"
-        )
+    prompt = f"""Generate exactly {num_questions} multiple-choice questions using only the source excerpts.
+Each question must have four options and one correct answer that is the exact option string.
+Explain the answer using only the excerpt. Include the exact source_id. Do not invent facts.
+Return valid JSON only in this shape:
+{{"questions":[{{"question":"...","options":["A) First","B) Second","C) Third","D) Fourth"],"correct_answer":"A) First","explanation":"...","source_id":"...","page":1}}]}}
 
-    prompt = f"""
-You are an educational quiz generator.
-
-Generate exactly {num_questions} multiple-choice questions
-using ONLY the provided document content.
-
-Rules:
-1. Each question must have exactly four options.
-2. There must be exactly one correct answer.
-3. The correct_answer must exactly match one option.
-4. Give a short explanation based only on the content.
-5. Include the exact source_id used for each question.
-6. Do not invent facts.
-7. Return valid JSON only. No Markdown.
-
-Required JSON structure:
-{{
-  "questions": [
-    {{
-      "question": "Question text?",
-      "options": ["A", "B", "C", "D"],
-      "correct_answer": "A",
-      "explanation": "Explanation based on the document.",
-      "source_id": "exact source ID",
-      "page": 1
-    }}
-  ]
-}}
-
-Document content:
-{context}
-"""
-
-    response = invoke_llm(
-        prompt,
-        operation="quiz-generation"
-    )
-
-    raw = response.content.strip()
-    raw = re.sub(r"^```(?:json)?\s*", "", raw)
-    raw = re.sub(r"\s*```$", "", raw)
-
-    data = json.loads(raw)
-    result = QuizResult.model_validate(data)
-
+Source excerpts:
+{chr(10).join(passages)}"""
+    response = invoke_llm(prompt, operation="quiz-generation")
+    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", response.content.strip())
+    payload = json.loads(raw)
+    for question in payload.get("questions", []):
+        answer = question.get("correct_answer")
+        options = question.get("options")
+        if isinstance(answer, str) and isinstance(options, list):
+            label_index = {"A": 0, "B": 1, "C": 2, "D": 3}.get(answer.strip().upper())
+            if label_index is not None and label_index < len(options):
+                question["correct_answer"] = options[label_index]
+    result = QuizResult.model_validate(payload)
     for question in result.questions:
-        if question.source_id not in source_map:
+        source = source_map.get(question.source_id)
+        if source is None:
             raise ValueError("Quiz question contains an unknown source ID.")
-
-        question.page = source_map[question.source_id].page
-
+        question.page = source.page
     if len(result.questions) != num_questions:
         raise ValueError("LLM did not generate the requested number of questions.")
-
     return result

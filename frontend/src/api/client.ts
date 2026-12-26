@@ -68,7 +68,10 @@ export function setStoredToken(token: string | null): void {
 
 export function getApiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_URL?.trim();
-  if (!configured) return '';
+  if (!configured) {
+    return import.meta.env.MODE === 'development' && !isDemoMode() ? '/api' : '';
+  }
+  if (configured === '/api') return '/api';
   return configured.replace(/\/+$/, '');
 }
 
@@ -251,6 +254,11 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     return undefined as T;
   }
   return JSON.parse(text) as T;
+}
+
+export async function apiRequestBlob(path: string, options: RequestOptions = {}): Promise<Blob> {
+  const response = await performFetch(path, options);
+  return response.blob();
 }
 
 export async function apiDownloadBlob(

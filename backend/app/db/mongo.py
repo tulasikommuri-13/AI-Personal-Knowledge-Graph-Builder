@@ -5,6 +5,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.core.metrics import STORE_FAILURES, STORE_OPERATIONS
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,10 @@ async def initialize():
                             "topics_owner_documents")
         await _ensure_index(database.duplicates, [("owner_id", 1), ("document_ids", 1)],
                             "duplicates_owner_documents")
+        sessions = getattr(database, "chat_sessions", None)
+        if sessions is not None:
+            await _ensure_index(sessions, [("owner_id", 1), ("updated_at", -1)],
+                                "chat_sessions_owner_updated")
     except Exception:
         STORE_OPERATIONS.labels("mongodb", "initialize", "error").inc()
         STORE_FAILURES.labels("mongodb", "initialize").inc()
@@ -73,13 +78,13 @@ def close():
 
 def get_database():
     if database is None:
-        raise RuntimeError("MongoDB is not configured.")
+        raise AppError(503, "DATABASE_UNAVAILABLE", "MongoDB is not configured or unavailable.")
     return database
 
 
 def get_files():
     if files is None:
-        raise RuntimeError("GridFS is not configured.")
+        raise AppError(503, "FILE_STORAGE_UNAVAILABLE", "Document file storage is not configured or unavailable.")
     return files
 
 

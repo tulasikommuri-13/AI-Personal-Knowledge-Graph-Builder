@@ -29,11 +29,14 @@ type NodeDetailsPanelProps = {
   onRetryDetail: (id: string) => void;
   onToggleExpand: (nodeId: string) => void;
   onExplain: () => void;
+  onExplainFurther: () => void;
+  onShowConnections: () => void;
   onEditNode: () => void;
   onRequestDeleteNode: () => void;
   onSelectNeighbor: (nodeId: string) => void;
   onEditEdge: (edge: GraphEdge) => void;
   onRequestDeleteEdge: (edgeId: string, label: string) => void;
+  onClose: () => void;
 };
 
 export function NodeDetailsPanel({
@@ -50,11 +53,14 @@ export function NodeDetailsPanel({
   onRetryDetail,
   onToggleExpand,
   onExplain,
+  onExplainFurther,
+  onShowConnections,
   onEditNode,
   onRequestDeleteNode,
   onSelectNeighbor,
   onEditEdge,
   onRequestDeleteEdge,
+  onClose,
 }: NodeDetailsPanelProps) {
   const docMap = new Map(documents.map((d) => [d.id, d]));
 
@@ -94,6 +100,10 @@ export function NodeDetailsPanel({
                 tone="active"
               />
             </div>
+
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Close
+            </Button>
             <p className="mt-1 text-[14px] text-blue-800">
               {selectedHierarchyNode.rawTopic?.description ||
                 selectedHierarchyNode.rawDocument?.summary ||
@@ -187,6 +197,13 @@ export function NodeDetailsPanel({
             <Sparkles className="h-4 w-4" aria-hidden="true" />
             <span>Explain</span>
           </Button>
+          <Button variant="outline" size="sm" loading={explaining} onClick={onExplainFurther}>
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+            <span>Explain further</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={onShowConnections}>
+            <span>Show connections</span>
+          </Button>
           <Button variant="outline" size="sm" onClick={onEditNode}>
             <Pencil className="h-4 w-4" aria-hidden="true" />
             <span>Edit</span>
@@ -199,6 +216,9 @@ export function NodeDetailsPanel({
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
             <span>Delete</span>
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Close
           </Button>
         </div>
       </div>
@@ -236,7 +256,7 @@ export function NodeDetailsPanel({
                 className="surface-soft flex flex-col gap-1.5 p-3"
               >
                 <p className="wrap-anywhere text-[12px] font-semibold text-blue-800">
-                  {mention.filename} · p.{mention.page}
+                  {mention.filename}{mention.page ? ` · p.${mention.page}` : mention.slide ? ` · slide ${mention.slide}` : ''}
                 </p>
                 <HangingQuote>{mention.passage}</HangingQuote>
               </li>
@@ -270,9 +290,11 @@ export function NodeDetailsPanel({
                         {nb.node.label}
                       </button>
                     </span>
-                    <span className="font-mono-num text-[12px] text-blue-700">
-                      {nb.confidence.toFixed(2)}
-                    </span>
+                    {typeof nb.confidence === 'number' ? (
+                      <span className="font-mono-num text-[12px] text-blue-700">
+                        {nb.confidence.toFixed(2)}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {rawEdge ? (
@@ -291,6 +313,16 @@ export function NodeDetailsPanel({
                       Remove
                     </Button>
                   </div>
+                  {nb.evidence && nb.evidence.length > 0 ? (
+                    <ul className="flex flex-col gap-1 border-t border-blue-100 pt-2">
+                      {nb.evidence.slice(0, 2).map((evidence, index) => (
+                        <li key={evidence.chunk_id ?? index} className="text-[12px] text-blue-700">
+                          <span className="font-semibold">Evidence{evidence.page ? ` · p.${evidence.page}` : evidence.slide ? ` · slide ${evidence.slide}` : ''}: </span>
+                          {evidence.passage}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </li>
               );
             })}

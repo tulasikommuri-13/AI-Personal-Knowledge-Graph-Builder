@@ -1,10 +1,12 @@
 from functools import lru_cache
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROJECT_ENV = Path(__file__).resolve().parents[3] / ".env"
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ENV,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -34,6 +36,7 @@ class Settings(BaseSettings):
     # LLM & Tracing
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "https://cloud.langfuse.com"

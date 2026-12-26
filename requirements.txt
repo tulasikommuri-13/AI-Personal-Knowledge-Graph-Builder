@@ -1,15 +1,1 @@
-
-groq
-langchain
-langchain-groq
-langchain-core
-sentence-transformers
-transformers
-torch
-faiss-cpu
-spacy
-pydantic
-python-dotenv
-tenacity
-langfuse
-numpy
+-r backend/requirements.txt

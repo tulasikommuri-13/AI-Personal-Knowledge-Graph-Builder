@@ -78,7 +78,9 @@ async def remove_document_provenance(db, owner_id: str, document_id: str) -> Non
                 continue
             remaining = [item for item in record.get("document_ids", []) if item != document_id]
             if remaining:
-                await collection.update_one({"_id": record["_id"]},
-                    {"$set": {"document_ids": remaining}})
+                updates = {"document_ids": remaining}
+                if collection_name == "topics":
+                    updates["summary"] = None
+                await collection.update_one({"_id": record["_id"]}, {"$set": updates})
             else:
                 await collection.delete_one({"_id": record["_id"]})

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   CopyCheck,
@@ -12,7 +12,6 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { isDemoMode } from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { Button } from '../ui/Button';
 
@@ -45,11 +44,11 @@ export function AppShell() {
   const location = useLocation();
 
   return (
-    <div className="min-h-[100svh] w-full min-w-0">
-      {/* Fixed desktop sidebar */}
+    <div className="min-h-[100svh] w-full min-w-0 lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
+      {/* Desktop sidebar */}
       <aside
         aria-label="Primary navigation"
-        className="surface-sidebar hidden border-r border-blue-200 lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[256px] lg:flex-col lg:justify-between lg:overflow-y-auto lg:px-4 lg:py-6"
+        className="hidden border-r border-blue-200 bg-blue-25/90 lg:flex lg:min-h-[100svh] lg:flex-col lg:justify-between lg:px-4 lg:py-6"
       >
         <div className="flex flex-col gap-6">
           <NavLink to="/documents" className="flex items-center gap-3 px-2">
@@ -60,12 +59,6 @@ export function AppShell() {
             </div>
           </NavLink>
 
-          {isDemoMode() ? (
-            <div className="mx-2 inline-flex items-center justify-center rounded-control border border-blue-300 bg-blue-25 px-2.5 py-1 text-[12px] font-semibold text-blue-800 shadow-sm">
-              Demo Mode
-            </div>
-          ) : null}
-
           <nav className="flex flex-col gap-1" aria-label="Workspace">
             {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
               <NavLink
@@ -74,10 +67,10 @@ export function AppShell() {
                 className={({ isActive }) =>
                   [
                     'flex items-center gap-3 rounded-control px-3 py-2.5 text-[15px] font-medium whitespace-nowrap',
-                    'transition-[background-color,color,transform,box-shadow] duration-150 ease-out',
+                    'transition-[background-color,color] duration-150 ease-out',
                     isActive
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-blue-800 hover:translate-x-0.5 hover:bg-blue-25/80 hover:text-blue-900',
+                      ? 'bg-blue-100 text-blue-900 shadow-sm'
+                      : 'text-blue-800 hover:bg-blue-50 hover:text-blue-900',
                   ].join(' ')
                 }
               >
@@ -88,7 +81,7 @@ export function AppShell() {
           </nav>
         </div>
 
-        <div className="mt-6 flex flex-col gap-3 border-t border-blue-200 pt-4">
+        <div className="flex flex-col gap-3 border-t border-blue-100 pt-4">
           {user ? (
             <div className="min-w-0 px-2">
               <p className="truncate text-[15px] font-medium text-blue-900">{user.name}</p>
@@ -102,18 +95,13 @@ export function AppShell() {
         </div>
       </aside>
 
-      {/* Main scrollable column */}
-      <div className="flex min-h-[100svh] min-w-0 flex-col lg:pl-[256px]">
+      {/* Main column */}
+      <div className="flex min-h-[100svh] min-w-0 flex-col">
         {/* Mobile header */}
-        <header className="surface-sidebar sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-blue-200 px-4 py-3 backdrop-blur-sm lg:hidden">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-blue-200 bg-blue-25/95 px-4 py-3 backdrop-blur-sm lg:hidden">
           <NavLink to="/documents" className="flex min-w-0 items-center gap-2.5">
             <BrandMark size={30} />
             <span className="text-[18px] font-semibold text-blue-900">Knovi-AI</span>
-            {isDemoMode() ? (
-              <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
-                Demo Mode
-              </span>
-            ) : null}
           </NavLink>
           <Button
             variant="outline"
@@ -181,16 +169,6 @@ export function AppShell() {
               </div>
             </div>
           </nav>
-        ) : null}
-
-        {/* Demo mode banner */}
-        {isDemoMode() ? (
-          <div
-            role="status"
-            className="border-b border-blue-200 bg-blue-50 px-4 py-2 text-[13px] font-medium text-blue-800 sm:px-6 lg:px-10"
-          >
-            Demo Mode active — exploring Knovi-AI with sample data (no backend required).
-          </div>
         ) : null}
 
         {/* Slow server wake banner */}

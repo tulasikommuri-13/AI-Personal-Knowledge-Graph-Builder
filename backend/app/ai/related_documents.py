@@ -1,6 +1,10 @@
 
 import numpy as np
+import re
+import logging
 from .embeddings import embed
+
+log = logging.getLogger(__name__)
 
 
 def calculate_entity_overlap(source_entities, document_entities):
@@ -24,23 +28,25 @@ def rank_related_documents(source_text, source_entities, documents, top_k=5):
     if not documents:
         return []
 
-    source_vector = np.array(
-        embed([source_text])[0],
-        dtype="float32"
-    )
+    try:
+        source_vector = np.array(embed([source_text])[0], dtype="float32")
+    except Exception:
+        source_vector = None
+        log.info("Using lexical related-document similarity because embeddings are unavailable")
 
     results = []
 
     for document in documents:
 
-        document_vector = np.array(
-            embed([document["text"]])[0],
-            dtype="float32"
-        )
-
-        embedding_similarity = float(
-            np.dot(source_vector, document_vector)
-        )
+        if source_vector is not None:
+            try:
+                document_vector = np.array(embed([document["text"]])[0], dtype="float32")
+                embedding_similarity = float(np.dot(source_vector, document_vector))
+            except Exception:
+                source_vector = None
+                embedding_similarity = _lexical_similarity(source_text, document.get("text", ""))
+        else:
+            embedding_similarity = _lexical_similarity(source_text, document.get("text", ""))
 
         entity_overlap = calculate_entity_overlap(
             source_entities,
@@ -66,6 +72,13 @@ def rank_related_documents(source_text, source_entities, documents, top_k=5):
     )
 
     return results[:top_k]
+
+
+def _lexical_similarity(first: str, second: str) -> float:
+    left = {word.casefold() for word in re.findall(r"[\w'-]+", first) if len(word) > 1}
+    right = {word.casefold() for word in re.findall(r"[\w'-]+", second) if len(word) > 1}
+    union = left | right
+    return len(left & right) / len(union) if union else 0.0
 
 
 if __name__ == "__main__":

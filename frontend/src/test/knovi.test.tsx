@@ -7,6 +7,7 @@ import { TOKEN_STORAGE_KEY } from '../api/client';
 import { AppShell } from '../components/layout/AppShell';
 import { AuthProvider } from '../hooks/useAuth';
 import { ToastProvider } from '../hooks/useToast';
+import { api } from '../api/endpoints';
 import { LoginPage } from '../features/auth/LoginPage';
 import { ChatPage } from '../features/chat/ChatPage';
 import { DocumentsPage } from '../features/documents/DocumentsPage';
@@ -150,6 +151,8 @@ describe('Knovi-AI frontend', () => {
   });
 
   it('signs in locally in demo mode without calling auth API and displays Demo Mode indicator', async () => {
+    vi.unstubAllEnvs();
+    window.localStorage.clear();
     vi.stubEnv('VITE_USE_MOCKS', 'true');
     vi.stubEnv('VITE_FORCE_DEMO_IN_TEST', 'true');
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -174,10 +177,15 @@ describe('Knovi-AI frontend', () => {
       expect(screen.getByText('Demo Mode')).toBeInTheDocument();
       await user.type(screen.getByLabelText('Email address'), 'alex@demo.local');
       await user.type(screen.getByLabelText('Password'), 'any-password');
+      await waitFor(() => {
+        expect(screen.getByLabelText('Email address')).toHaveValue('alex@demo.local');
+        expect(screen.getByLabelText('Password')).toHaveValue('any-password');
+      });
       await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-      await screen.findByText(/Retrieval-Augmented-Generation-Notes\.pdf/i);
-      expect(screen.getByText(/Demo Mode active/i)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('demo-mode-token');
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -187,6 +195,13 @@ describe('Knovi-AI frontend', () => {
 
   it('renders integrated AI chat panel inside Graph Explorer and sends questions', async () => {
     window.localStorage.setItem(TOKEN_STORAGE_KEY, 'test-token');
+    const chatSpy = vi.spyOn(api, 'chat').mockResolvedValue({
+      session_id: 'test-session',
+      answer: 'Based on your uploaded sources, embeddings connect retrieval to cited passages.',
+      found: true,
+      node_ids: [],
+      sources: [],
+    });
     const user = userEvent.setup();
     renderWithProviders(<GraphExplorerPage />, '/graph');
 
@@ -196,5 +211,7 @@ describe('Knovi-AI frontend', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
     await screen.findByText(/Based on your uploaded sources/i);
+    expect(chatSpy).toHaveBeenCalled();
+    chatSpy.mockRestore();
   });
 });

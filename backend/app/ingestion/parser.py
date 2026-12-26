@@ -15,7 +15,10 @@ def parse_and_chunk(path:str,mime:str)->list[Chunk]:
         items=[(p.extract_text() or '',i+1,None) for i,p in enumerate(PdfReader(path).pages)]
     elif ext=='.docx':
         from docx import Document
-        items=[('\n'.join(p.text for p in Document(path).paragraphs),None,None)]
+        document=Document(path)
+        text_parts=[p.text for p in document.paragraphs]
+        text_parts.extend(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+        items=[('\n'.join(text_parts),None,None)]
     elif ext=='.pptx':
         from pptx import Presentation
         items=[('\n'.join(sh.text for sh in slide.shapes if hasattr(sh,'text')),None,i+1) for i,slide in enumerate(Presentation(path).slides)]
@@ -24,4 +27,6 @@ def parse_and_chunk(path:str,mime:str)->list[Chunk]:
     else: raise ValueError('Unsupported file format.')
     result=[]
     for text,page,slide in items: result.extend(_chunk(text,page,slide))
+    if not result:
+        raise ValueError('No extractable text was found in this document.')
     return [c.model_copy(update={'index':i}) for i,c in enumerate(result)]

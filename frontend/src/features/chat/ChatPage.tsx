@@ -45,7 +45,11 @@ export function ChatPage() {
         api.listDocuments(),
       ]);
       setSessions(sessRes.sessions);
-      setDocuments(docsRes.documents.filter((d) => d.status === 'ready'));
+      setDocuments(
+        docsRes.documents.filter(
+          (d) => d.status === 'completed' || d.status === 'ready'
+        )
+      );
       if (sessRes.sessions[0]) {
         const first = await api.getChatSession(sessRes.sessions[0].id);
         applyMessages(first.messages, first.id);
@@ -208,14 +212,14 @@ export function ChatPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <StatusBadge label={`Source [${selectedSource.ref}]`} tone="ready" />
                   <span className="font-mono-num text-[14px] text-blue-700">
-                    Score {selectedSource.score.toFixed(2)}
+                    {typeof selectedSource.score === 'number' ? `Score ${selectedSource.score.toFixed(2)}` : selectedSource.filename}
                   </span>
                 </div>
                 <p className="wrap-anywhere text-[15px] font-semibold text-blue-900">
                   {selectedSource.filename}
                 </p>
                 <p className="font-mono-num text-[14px] text-blue-700">
-                  Page {selectedSource.page} · {selectedSource.chunk_id}
+                  {selectedSource.page ? `Page ${selectedSource.page}` : selectedSource.slide ? `Slide ${selectedSource.slide}` : 'Source excerpt'} · {selectedSource.chunk_id}
                 </p>
                 <HangingQuote>{selectedSource.passage}</HangingQuote>
               </div>

@@ -228,6 +228,7 @@ __marimo__/
 .env
 .env.*
 !.env.example
+backend/.pytest-temp/
 venv/
 __pycache__/
 *.pyc

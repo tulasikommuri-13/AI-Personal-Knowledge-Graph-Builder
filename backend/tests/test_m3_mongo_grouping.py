@@ -1,7 +1,7 @@
 """Offline Mongo lifecycle, duplicate candidates, and topic provenance tests."""
 import asyncio
 from copy import deepcopy
-
+from types import SimpleNamespace
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorGridFSBucket
 
@@ -30,7 +30,12 @@ class Collection:
     async def update_one(self, query, update):
         row = next((row for row in self.rows.values()
                     if all(row.get(key) == value for key, value in query.items())), None)
-        if row: row.update(deepcopy(update.get("$set", {})))
+        if row:
+            row.update(deepcopy(update.get("$set", {})))
+            for field, value in update.get("$push", {}).items():
+                row.setdefault(field, []).append(deepcopy(value))
+            return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
     async def delete_one(self, query):
         row = next((row for row in self.rows.values()
                     if all(row.get(key) == value for key, value in query.items())), None)
@@ -107,23 +112,17 @@ def test_ingestion_passes_generated_embeddings_and_stable_chunk_ids(monkeypatch,
     class Documents(Collection):
         async def find_one(self, query):
             if query.get("_id") == "doc" and query.get("owner_id") == "owner":
-                return {
-                    "_id": "doc",
-                    "owner_id": "owner",
-                    "filename": "x.txt",
-                    "file_id": db.documents.rows["doc"]["file_id"],
-                }
+                return {"_id": "doc", "owner_id": "owner", "filename": "x.txt",
+                        "file_id": "507f1f77bcf86cd799439011"}
             return None
     db.documents = Documents()
     db.documents.rows["doc"] = {"_id": "doc", "owner_id": "owner", "filename": "x.txt",
-                                 "file_id": str(ObjectId()), "status": "queued"}
+                                 "file_id": "507f1f77bcf86cd799439011", "status": "queued"}
     class Files:
         async def open_download_stream(self, _):
-            from io import BytesIO
-            class AsyncFile:
-                async def read(self):
-                    return BytesIO(b"content").read()
-            return AsyncFile()
+            class Download:
+                async def read(self): return b"content"
+            return Download()
     captured = {}
     class NLP:
         def embed(self, chunks):
@@ -146,4 +145,53 @@ def test_ingestion_passes_generated_embeddings_and_stable_chunk_ids(monkeypatch,
     assert captured["owner"] == captured["graph_owner"] == "owner"
     assert captured["chunk_ids"] == ["doc:0"]
     assert captured["embeddings"] == [[0.1, 0.9]]
-    assert db.documents.rows["doc"]["status"] == "ready"
+    assert db.documents.rows["doc"]["status"] == "completed"
+    assert [item["status"] for item in db.documents.rows["doc"]["status_history"]] == [
+        "text_extraction",
+        "chunking",
+        "concept_extraction",
+        "relationship_extraction",
+        "embedding_generation",
+        "neo4j_persistence",
+        "completed",
+    ]
+
+
+def test_ingestion_attempt_claim_is_atomic_and_records_processing():
+    db = Database()
+    db.documents.rows["doc"] = {
+        "_id": "doc", "owner_id": "owner", "status": "queued",
+        "attempt_id": "attempt-1",
+    }
+
+    assert asyncio.run(pipeline._claim_document(db, "doc", "owner", "attempt-1")) is True
+    assert asyncio.run(pipeline._claim_document(db, "doc", "owner", "attempt-1")) is False
+    assert db.documents.rows["doc"]["status"] == "processing"
+    assert db.documents.rows["doc"]["status_history"][-1]["status"] == "processing"
+
+
+def test_ingestion_does_not_mark_document_ready_without_faiss(monkeypatch, tmp_path):
+    db = Database()
+    db.documents.rows["doc"] = {"_id": "doc", "owner_id": "owner", "filename": "x.txt",
+                                 "file_id": "507f1f77bcf86cd799439011", "status": "queued"}
+
+    class Files:
+        async def open_download_stream(self, _):
+            class Download:
+                async def read(self): return b"document text"
+            return Download()
+
+    class NLP:
+        def embed(self, chunks): return [[0.1, 0.9] for _ in chunks]
+
+    monkeypatch.setattr(pipeline, "get_database", lambda: db)
+    monkeypatch.setattr(pipeline, "get_files", lambda: Files())
+    monkeypatch.setattr(pipeline, "parse_and_chunk", lambda *_: [Chunk(text="document text", index=0)])
+    monkeypatch.setattr(pipeline, "extract_entities", lambda _: [])
+    monkeypatch.setattr(integrations, "nlp_service", NLP())
+    monkeypatch.setattr(integrations, "vector_store", None)
+    monkeypatch.setattr(integrations, "graph_store", object())
+
+    asyncio.run(pipeline.run_ingestion("doc", "owner"))
+    assert db.documents.rows["doc"]["status"] == "failed"
+    assert "FAISS vector storage is unavailable" in db.documents.rows["doc"]["error"]

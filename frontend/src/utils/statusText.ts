@@ -2,11 +2,14 @@ import type { DocStatus } from '../api/types';
 
 export const DOC_STATUS_ORDER: DocStatus[] = [
   'queued',
-  'parsing',
-  'extracting',
-  'embedding',
-  'graphing',
-  'ready',
+  'processing',
+  'text_extraction',
+  'chunking',
+  'concept_extraction',
+  'relationship_extraction',
+  'embedding_generation',
+  'neo4j_persistence',
+  'completed',
 ];
 
 export function describeDocStatus(status: DocStatus): {
@@ -24,6 +27,70 @@ export function describeDocStatus(status: DocStatus): {
         progress: 12,
         terminal: false,
         urgency: 'active',
+      };
+    case 'processing':
+      return {
+        label: 'Processing',
+        detail: 'Processing has started and the document is being prepared.',
+        progress: 18,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'text_extraction':
+      return {
+        label: 'Extracting text',
+        detail: 'Reading the document and extracting its text.',
+        progress: 28,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'chunking':
+      return {
+        label: 'Chunking',
+        detail: 'Splitting extracted text into searchable passages.',
+        progress: 38,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'concept_extraction':
+      return {
+        label: 'Extracting concepts',
+        detail: 'Using Groq to extract concepts from each passage.',
+        progress: 52,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'relationship_extraction':
+      return {
+        label: 'Extracting relationships',
+        detail: 'Using Groq to extract relationships and evidence.',
+        progress: 65,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'embedding_generation':
+      return {
+        label: 'Generating embeddings',
+        detail: 'Creating semantic embeddings and updating FAISS.',
+        progress: 78,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'neo4j_persistence':
+      return {
+        label: 'Persisting graph',
+        detail: 'Writing concepts and relationships to Neo4j.',
+        progress: 92,
+        terminal: false,
+        urgency: 'active',
+      };
+    case 'completed':
+      return {
+        label: 'Completed',
+        detail: 'Completed. The graph and search index are ready.',
+        progress: 100,
+        terminal: true,
+        urgency: 'ready',
       };
     case 'parsing':
       return {

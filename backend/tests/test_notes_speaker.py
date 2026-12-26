@@ -1,5 +1,6 @@
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,6 +46,11 @@ def test_generate_notes_audio_empty_notes():
 def test_generate_notes_audio_missing_api_key(monkeypatch):
 
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(
+        notes_speaker,
+        "get_settings",
+        lambda: SimpleNamespace(groq_api_key=""),
+    )
 
     with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
         notes_speaker.generate_notes_audio("Test notes")

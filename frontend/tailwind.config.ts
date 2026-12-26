@@ -1,4 +1,4 @@
-import type { Config } from 'tailwindcss';
+﻿import type { Config } from 'tailwindcss';
 
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
@@ -19,33 +19,6 @@ export default {
         700: 'var(--blue-700)',
         800: 'var(--blue-800)',
         900: 'var(--blue-900)',
-      },
-      green: {
-        50: 'var(--green-50)',
-        100: 'var(--green-100)',
-        200: 'var(--green-200)',
-        600: 'var(--green-600)',
-        700: 'var(--green-700)',
-        800: 'var(--green-800)',
-        900: 'var(--green-900)',
-      },
-      red: {
-        50: 'var(--red-50)',
-        100: 'var(--red-100)',
-        200: 'var(--red-200)',
-        600: 'var(--red-600)',
-        700: 'var(--red-700)',
-        800: 'var(--red-800)',
-        900: 'var(--red-900)',
-      },
-      amber: {
-        50: 'var(--amber-50)',
-        100: 'var(--amber-100)',
-        200: 'var(--amber-200)',
-        600: 'var(--amber-600)',
-        700: 'var(--amber-700)',
-        800: 'var(--amber-800)',
-        900: 'var(--amber-900)',
       },
     },
     extend: {
