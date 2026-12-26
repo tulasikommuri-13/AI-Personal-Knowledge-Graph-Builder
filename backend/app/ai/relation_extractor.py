@@ -3,7 +3,7 @@ from groq import (
     RateLimitError,
     APIConnectionError,
     APITimeoutError,
-    InternalServerError
+    InternalServerError,
 )
 
 from langchain_core.output_parsers import PydanticOutputParser
@@ -14,7 +14,7 @@ from tenacity import (
     retry,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception
+    retry_if_exception,
 )
 
 from app.schemas.models import ExtractionResult, Relation
@@ -25,6 +25,10 @@ from .extraction_schemas import RelationshipExtraction
 parser = PydanticOutputParser(
     pydantic_object=RelationshipExtraction
 )
+
+# Keep individual Groq requests small enough to avoid TPM limits.
+MAX_RELATION_CHUNK_CHARS = 3000
+RELATION_CHUNK_OVERLAP = 300
 
 
 prompt = PromptTemplate(
@@ -55,35 +59,98 @@ Return only valid JSON in this shape:
 )
 
 
+def _split_text(text: str) -> list[str]:
+    """Split text into overlapping chunks for safe LLM requests."""
+    text = text.strip()
+
+    if not text:
+        return []
+
+    chunks = []
+    start = 0
+
+    while start < len(text):
+        end = min(start + MAX_RELATION_CHUNK_CHARS, len(text))
+
+        if end < len(text):
+            boundary = text.rfind(" ", start + MAX_RELATION_CHUNK_CHARS // 2, end)
+            if boundary > start:
+                end = boundary
+
+        chunk = text[start:end].strip()
+
+        if chunk:
+            chunks.append(chunk)
+
+        if end >= len(text):
+            break
+
+        start = max(start + 1, end - RELATION_CHUNK_OVERLAP)
+
+    return chunks
+
+
 @retry(
     retry=retry_if_exception(lambda exc: (
         isinstance(exc, OutputParserException)
         or isinstance(exc, AIProviderError) and exc.retryable
-        or isinstance(exc, (RateLimitError, APIConnectionError, APITimeoutError, InternalServerError))
+        or isinstance(
+            exc,
+            (
+                RateLimitError,
+                APIConnectionError,
+                APITimeoutError,
+                InternalServerError,
+            ),
+        )
     )),
     wait=wait_exponential(multiplier=1, min=2, max=10),
     stop=stop_after_attempt(3),
-    reraise=True
+    reraise=True,
 )
-def extract_relationships(text: str, concept_names: list[str] | None = None) -> ExtractionResult:
+def _extract_relationships_from_chunk(
+    text: str,
+    allowed: str,
+) -> list:
+    """Extract relationships from one bounded text chunk."""
+
+    formatted_prompt = prompt.format(
+        text=text,
+        concept_names=allowed or "None",
+    )
+
+    response = invoke_llm(
+        formatted_prompt,
+        operation="relationship-extraction",
+    )
+
+    extracted = parser.parse(response.content)
+
+    return extracted.relationships
+
+
+def extract_relationships(
+    text: str,
+    concept_names: list[str] | None = None,
+) -> ExtractionResult:
 
     if not text.strip():
         return ExtractionResult()
 
     allowed = ", ".join(concept_names or [])
-    formatted_prompt = prompt.format(text=text, concept_names=allowed or "None")
-
-    response = invoke_llm(
-        formatted_prompt,
-        operation="relationship-extraction"
-    )
-
-    extracted = parser.parse(response.content)
+    chunks = _split_text(text)
 
     allowed_labels = {
-        "IS_A", "PART_OF", "USES", "DEPENDS_ON", "CAUSES", "RELATED_TO",
-        "IMPLEMENTS", "CONTRASTS_WITH",
+        "IS_A",
+        "PART_OF",
+        "USES",
+        "DEPENDS_ON",
+        "CAUSES",
+        "RELATED_TO",
+        "IMPLEMENTS",
+        "CONTRASTS_WITH",
     }
+
     label_aliases = {
         "USED_FOR": "USES",
         "USED_IN": "USES",
@@ -97,22 +164,54 @@ def extract_relationships(text: str, concept_names: list[str] | None = None) -> 
         "INTEGRATES": "IMPLEMENTS",
         "DIFFERENT_FROM": "CONTRASTS_WITH",
     }
+
     relations = []
-    for item in extracted.relationships:
-        label = item.relationship.strip().upper().replace(" ", "_").replace("-", "_")
-        label = label_aliases.get(label, label)
-        if label not in allowed_labels or item.confidence < 0.55:
-            continue
-        relations.append(Relation(
-            source=item.source,
-            target=item.target,
-            type=label.lower(),
-            properties={"confidence": item.confidence},
-        ))
+    seen = set()
+
+    for index, chunk in enumerate(chunks, start=1):
+        extracted_relations = _extract_relationships_from_chunk(
+            chunk,
+            allowed,
+        )
+
+        for item in extracted_relations:
+            label = (
+                item.relationship.strip()
+                .upper()
+                .replace(" ", "_")
+                .replace("-", "_")
+            )
+
+            label = label_aliases.get(label, label)
+
+            if label not in allowed_labels or item.confidence < 0.55:
+                continue
+
+            source = item.source.strip()
+            target = item.target.strip()
+
+            if not source or not target or source.casefold() == target.casefold():
+                continue
+
+            key = (source.casefold(), label, target.casefold())
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+
+            relations.append(
+                Relation(
+                    source=source,
+                    target=target,
+                    type=label.lower(),
+                    properties={"confidence": item.confidence},
+                )
+            )
 
     return ExtractionResult(relations=relations)
 
-
+extract_relationships.retry = _extract_relationships_from_chunk.retry
 if __name__ == "__main__":
 
     sample_text = """

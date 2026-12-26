@@ -84,16 +84,25 @@ def invoke_llm(prompt: str, operation: str = "llm-call") -> Any:
             "network", "Groq could not be reached. Check network access and retry.", retryable=True
         ) from None
     except APIStatusError as exc:
-        if exc.status_code in (400, 404):
+        status_code = exc.status_code
+        print(f"\n[GROQ DEBUG] HTTP Status: {status_code}")
+        print(f"[GROQ DEBUG] Response: {exc.response.text[:2000]}\n")
+
+        if status_code in (400, 404):
             category = "configuration"
-            message = "Groq rejected the configured model or request. Check GROQ_MODEL."
+            message = f"Groq rejected the model or request (HTTP {status_code})."
             retryable = False
-        elif exc.status_code >= 500:
+        elif status_code == 429:
+            category = "rate_limit"
+            message = "Groq rate limit or quota exceeded."
+            retryable = True
+        elif status_code >= 500:
             category = "provider"
-            message = "Groq is temporarily unavailable. Retry later."
+            message = "Groq is temporarily unavailable."
             retryable = True
         else:
             category = "provider"
-            message = "Groq could not complete the request."
+            message = f"Groq request failed (HTTP {status_code})."
             retryable = False
+
         raise AIProviderError(category, message, retryable=retryable) from None
