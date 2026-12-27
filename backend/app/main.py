@@ -1,16 +1,18 @@
 
 """FastAPI application setup and lifecycle management."""
 
-from contextlib import asynccontextmanager
+import asyncio
 import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-from pymongo.errors import PyMongoError
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.responses import Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pymongo.errors import PyMongoError
+from starlette.responses import Response
 
 from app.ai.ai_service import AIService
 from app.api import ai, auth, documents, graph, health, intelligence, learning, workspace
@@ -20,13 +22,13 @@ from app.core.logging import configure_logging
 from app.core.metrics import HTTP_LATENCY, HTTP_REQUESTS, STORE_FAILURES, STORE_OPERATIONS
 from app.db import mongo
 from app.graph.neo4j_store import Neo4jStore
+from app.ingestion.worker import ingestion_worker
 from app.services import integrations
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 INTERRUPTED_STATUSES = [
-    "queued",
     "processing",
     "text_extraction",
     "chunking",
@@ -51,15 +53,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     graph_store = Neo4jStore()
     connected_graph = False
     vector_store = None
+    worker_task = None
 
     try:
         mongo.connect()
         if mongo.client is not None:
             await mongo.initialize()
     except Exception as exc:
-        # Do not leave a lazy Motor database bound after the startup ping fails.
-        # Routes then return the normal DATABASE_UNAVAILABLE response instead
-        # of reaching an unauthenticated MongoDB operation later in a request.
         mongo.close()
         logger.error(
             "MongoDB connection setup failed; starting without storage (%s)",
@@ -68,15 +68,22 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     try:
         if mongo.database is not None:
-            await mongo.database.documents.update_many(
+            result = await mongo.database.documents.update_many(
                 {"status": {"$in": INTERRUPTED_STATUSES}},
                 {
                     "$set": {
-                        "status": "failed",
-                        "error": "Ingestion interrupted by service restart.",
+                        "status": "queued",
+                        "error": None,
+                        "updated_at": datetime.now(timezone.utc),
                     }
                 },
             )
+
+            if result.modified_count:
+                logger.info(
+                    "Re-queued %s interrupted ingestion job(s)",
+                    result.modified_count,
+                )
 
         try:
             connected_graph = graph_store.connect()
@@ -96,6 +103,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         except Exception:
             logger.exception("FAISS unavailable; starting without vector storage")
 
+        if mongo.database is not None:
+            worker_task = asyncio.create_task(ingestion_worker())
+            logger.info("Ingestion worker scheduled")
+
         yield
 
     except Exception:
@@ -103,6 +114,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         raise
 
     finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                logger.info("Ingestion worker cancelled")
+
         if connected_graph and integrations.graph_store is graph_store:
             integrations.register_graph_store(None)
 
@@ -150,9 +168,13 @@ async def mongo_error_handler(_: Request, _exc: PyMongoError) -> JSONResponse:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(dict.fromkeys([settings.frontend_url,
-                                     "http://localhost:5173",
-                                     "http://127.0.0.1:5173"])),
+    allow_origins=list(
+        dict.fromkeys([
+            settings.frontend_url,
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ])
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

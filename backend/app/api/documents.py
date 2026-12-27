@@ -1,20 +1,19 @@
 import hashlib, logging, os
 from uuid import uuid4
 from datetime import datetime, timezone
-from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File
+from fastapi import APIRouter, Depends, UploadFile, File
 from gridfs.errors import NoFile
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import get_current_user
 from app.db.mongo import get_database, get_file_id, get_files
 from app.schemas.models import UploadResponse
-from app.ingestion.pipeline import run_ingestion
 from app.ingestion.grouping import remove_document_provenance
 router=APIRouter(tags=['documents'])
 log=logging.getLogger(__name__)
 ALLOWED={'.pdf','application/pdf','.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','.pptx','application/vnd.openxmlformats-officedocument.presentationml.presentation','.txt','text/plain','.md','text/markdown'}
 @router.post('/upload',response_model=UploadResponse,status_code=202)
-async def upload(background:BackgroundTasks,file:UploadFile=File(...),user=Depends(get_current_user)):
+async def upload(file: UploadFile = File(...), user=Depends(get_current_user)):
     name=os.path.basename(file.filename or 'upload'); ext=os.path.splitext(name)[1].lower(); mime=(file.content_type or '').lower()
     if ext not in ALLOWED and mime not in ALLOWED: raise AppError(415,'UNSUPPORTED_MEDIA_TYPE','Supported files: PDF, DOCX, PPTX, TXT, MD.')
     data=await file.read(get_settings().max_upload_bytes+1)
@@ -32,7 +31,6 @@ async def upload(background:BackgroundTasks,file:UploadFile=File(...),user=Depen
         except Exception:
             log.exception("Could not clean up GridFS data after document record creation failed")
         raise
-    background.add_task(run_ingestion,doc_id,owner,attempt_id)
     return {'document_id':doc_id,'filename':name,'status':'queued'}
 @router.get('/documents')
 async def list_documents(user=Depends(get_current_user)):
@@ -44,7 +42,7 @@ async def get_document(document_id:str,user=Depends(get_current_user)):
     return item
 
 @router.post('/documents/{document_id}/retry',status_code=202)
-async def retry_document(document_id:str,background:BackgroundTasks,user=Depends(get_current_user)):
+async def retry_document(document_id:str,user=Depends(get_current_user)):
     owner=str(user['_id']); db=get_database()
     doc=await db.documents.find_one({'_id':document_id,'owner_id':owner})
     if not doc: raise AppError(404,'NOT_FOUND','Document not found.')
@@ -58,7 +56,7 @@ async def retry_document(document_id:str,background:BackgroundTasks,user=Depends
     )
     if getattr(result,'matched_count',1)==0:
         raise AppError(409,'PROCESSING_IN_PROGRESS','The document status changed. Refresh and try again.')
-    background.add_task(run_ingestion,document_id,owner,attempt_id)
+
     return {'document_id':document_id,'filename':doc['filename'],'status':'queued'}
 @router.get('/documents/{document_id}/chunks/{chunk_id}')
 async def get_chunk(document_id:str,chunk_id:str,user=Depends(get_current_user)):
