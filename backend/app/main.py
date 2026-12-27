@@ -9,9 +9,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pymongo.errors import PyMongoError
 from starlette.responses import Response
 
 from app.ai.ai_service import AIService
@@ -19,7 +17,12 @@ from app.api import ai, auth, documents, graph, health, intelligence, learning, 
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.metrics import HTTP_LATENCY, HTTP_REQUESTS, STORE_FAILURES, STORE_OPERATIONS
+from app.core.metrics import (
+    HTTP_LATENCY,
+    HTTP_REQUESTS,
+    STORE_FAILURES,
+    STORE_OPERATIONS,
+)
 from app.db import mongo
 from app.graph.neo4j_store import Neo4jStore
 from app.ingestion.worker import ingestion_worker
@@ -42,7 +45,6 @@ INTERRUPTED_STATUSES = [
     "graphing",
 ]
 
-
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Initialize AI services and optional storage."""
@@ -57,8 +59,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     try:
         mongo.connect()
+
         if mongo.client is not None:
             await mongo.initialize()
+
     except Exception as exc:
         mongo.close()
         logger.error(
@@ -67,6 +71,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         )
 
     try:
+        # Re-queue ingestion jobs interrupted by a previous shutdown.
         if mongo.database is not None:
             result = await mongo.database.documents.update_many(
                 {"status": {"$in": INTERRUPTED_STATUSES}},
@@ -79,19 +84,27 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 },
             )
 
-            if result.modified_count:
+            modified_count = getattr(result, "modified_count", 0)
+
+            if modified_count:
                 logger.info(
                     "Re-queued %s interrupted ingestion job(s)",
-                    result.modified_count,
+                    modified_count,
                 )
 
+        # Connect optional Neo4j graph storage.
         try:
             connected_graph = graph_store.connect()
+
             if connected_graph:
                 integrations.register_graph_store(graph_store)
-        except Exception:
-            logger.error("Neo4j unavailable; starting without graph storage")
 
+        except Exception:
+            logger.error(
+                "Neo4j unavailable; starting without graph storage"
+            )
+
+        # Initialize optional FAISS vector storage.
         try:
             if integrations.vector_store is None:
                 from app.vector.faiss_store import FaissVectorStore
@@ -99,10 +112,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 vector_store = FaissVectorStore(
                     settings.faiss_index_dir or None
                 )
-                integrations.register_vector_store(vector_store)
-        except Exception:
-            logger.exception("FAISS unavailable; starting without vector storage")
 
+                integrations.register_vector_store(vector_store)
+
+        except Exception:
+            logger.exception(
+                "FAISS unavailable; starting without vector storage"
+            )
+
+        # Start the background ingestion worker when MongoDB is available.
         if mongo.database is not None:
             worker_task = asyncio.create_task(ingestion_worker())
             logger.info("Ingestion worker scheduled")
@@ -114,67 +132,42 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         raise
 
     finally:
+        # Stop the ingestion worker.
         if worker_task is not None:
             worker_task.cancel()
+
             try:
                 await worker_task
             except asyncio.CancelledError:
-                logger.info("Ingestion worker cancelled")
+                pass
 
-        if connected_graph and integrations.graph_store is graph_store:
-            integrations.register_graph_store(None)
-
-        if vector_store is not None and integrations.vector_store is vector_store:
-            integrations.register_vector_store(None)
-
-        integrations.nlp_service = None
-
+        # Close Neo4j connection.
         if connected_graph:
-            try:
-                graph_store.close()
-            except Exception:
-                logger.exception("Neo4j shutdown failed")
+            graph_store.close()
 
-        try:
-            mongo.close()
-        except Exception:
-            logger.exception("MongoDB shutdown failed")
+        # Close FAISS only if its implementation supports close().
+        if vector_store is not None:
+            close_vector_store = getattr(
+                vector_store,
+                "close",
+                None,
+            )
 
+            if callable(close_vector_store):
+                close_vector_store()
+
+        # Close MongoDB connection.
+        mongo.close()
 
 app = FastAPI(
-    title="AI Personal Knowledge Graph Builder",
-    version="1.0.0",
+    title="Knovi-AI",
+    description="Personal Knowledge Graph Builder",
     lifespan=lifespan,
 )
 
-
-@app.exception_handler(PyMongoError)
-async def mongo_error_handler(_: Request, _exc: PyMongoError) -> JSONResponse:
-    STORE_OPERATIONS.labels("mongodb", "request", "error").inc()
-    STORE_FAILURES.labels("mongodb", "request").inc()
-
-    logger.error("MongoDB operation failed")
-
-    return JSONResponse(
-        status_code=503,
-        content={
-            "error": {
-                "code": "DATABASE_UNAVAILABLE",
-                "message": "Database operation failed.",
-            }
-        },
-    )
-
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(
-        dict.fromkeys([
-            settings.frontend_url,
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ])
-    ),
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -182,58 +175,50 @@ app.add_middleware(
 
 register_exception_handlers(app)
 
-
 @app.middleware("http")
-async def request_logging(request: Request, call_next) -> Response:
+async def metrics_middleware(request: Request, call_next):
+    """Record request count, latency, and storage failures."""
     import time
 
-    started = time.perf_counter()
-    response = await call_next(request)
+    start_time = time.perf_counter()
+    status_code = 500
 
-    route = getattr(request.scope.get("route"), "path", "unmatched")
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
 
-    HTTP_REQUESTS.labels(
-        request.method,
-        route,
-        str(response.status_code),
-    ).inc()
+    except Exception:
+        status_code = 500
+        raise
 
-    HTTP_LATENCY.labels(
-        request.method,
-        route,
-    ).observe(time.perf_counter() - started)
+    finally:
+        elapsed = time.perf_counter() - start_time
 
-    logger.info(
-        "%s %s %s",
-        request.method,
-        request.url.path,
-        response.status_code,
-    )
+        HTTP_REQUESTS.labels(
+            method=request.method,
+            route=request.url.path,
+            status=str(status_code),
+        ).inc()
 
-    return response
-
-
-app.include_router(health.router)
-app.include_router(auth.router)
-app.include_router(documents.router)
-app.include_router(graph.router)
-app.include_router(ai.router)
-app.include_router(intelligence.router)
-app.include_router(learning.router)
-app.include_router(workspace.router)
-
+        HTTP_LATENCY.labels(
+            method=request.method,
+            route=request.url.path,
+        ).observe(elapsed)
 
 @app.get("/metrics", include_in_schema=False)
-async def metrics() -> Response:
+async def metrics():
+    """Expose Prometheus metrics."""
     return Response(
         generate_latest(),
         media_type=CONTENT_TYPE_LATEST,
     )
 
-
-@app.get("/")
-async def home() -> dict[str, str]:
-    return {
-        "message": "Welcome to AI Personal Knowledge Graph Builder",
-        "status": "running",
-    }
+app.include_router(auth.router)
+app.include_router(documents.router)
+app.include_router(ai.router)
+app.include_router(graph.router)
+app.include_router(health.router)
+app.include_router(intelligence.router)
+app.include_router(learning.router)
+app.include_router(workspace.router)

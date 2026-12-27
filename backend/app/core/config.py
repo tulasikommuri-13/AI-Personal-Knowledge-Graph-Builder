@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     app_name: str = "AI Personal Knowledge Graph Builder"
     environment: str = "development"
     frontend_url: str = "http://localhost:5173"
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "https://knovi-ai-frontend-sanchari2.vercel.app",
+    ]
     log_level: str = "INFO"
 
     # Auth

@@ -85,8 +85,6 @@ def invoke_llm(prompt: str, operation: str = "llm-call") -> Any:
         ) from None
     except APIStatusError as exc:
         status_code = exc.status_code
-        print(f"\n[GROQ DEBUG] HTTP Status: {status_code}")
-        print(f"[GROQ DEBUG] Response: {exc.response.text[:2000]}\n")
 
         if status_code in (400, 404):
             category = "configuration"
