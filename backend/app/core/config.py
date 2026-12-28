@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     cors_origins: list[str] = [
         "http://localhost:5173",
         "https://knovi-ai-frontend-sanchari2.vercel.app",
+        "https://knovi-ai-frontend.vercel.app",
     ]
     log_level: str = "INFO"
 
