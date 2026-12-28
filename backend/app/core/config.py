@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24
 
+    # Monitoring
+    metrics_token: str = ""
+
     # Upload limits
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
 
